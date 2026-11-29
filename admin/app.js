@@ -440,12 +440,13 @@ async function viewCompose(pid, { tid, postId }, q) {
     platforms: new Set(post?.platforms || (tpl.platforms || []).filter((k) => connected.has(k))),
     when: post?.scheduledAt ? 'later' : 'now',
     at: post?.scheduledAt ? toDate(post.scheduledAt) : new Date(Date.now() + 3600000),
-    uploading: 0,
+    video: [...(post?.videoMedia || [])],
+    up: { media: 0, video: 0 },
     firstReply: post?.firstReply ?? '',
   };
   if (sp) {
     const c = sp.captions || {};
-    const isVideo = sp.media?.some((m) => m.type.startsWith('video'));
+    const isVideo = sp.media?.length && sp.media.every((m) => m.type.startsWith('video'));
     S.text = c.instagram || c.linkedin || c.x || '';
     S.textEdited = true;
     S.title = sp.template;
@@ -494,7 +495,13 @@ async function viewCompose(pid, { tid, postId }, q) {
           <h3>Images &amp; video</h3>
           <div class="media" id="media"></div>
           <input type="file" id="file" accept="image/*,video/*" multiple class="hidden">
-          <p class="muted small" style="margin:10px 0 0">Instagram needs media. TikTok and YouTube need a video. X takes up to 4 images or 1 video.</p>
+          <p class="muted small" style="margin:10px 0 0">Goes to every platform. Instagram needs media. X takes up to 4 images or 1 video.</p>
+        </div>
+        <div class="section">
+          <h3>Video for TikTok &amp; YouTube</h3>
+          <div class="media" id="vmedia"></div>
+          <input type="file" id="vfile" accept="video/*" class="hidden">
+          <p class="muted small" style="margin:10px 0 0">Optional. When a video is here, TikTok and YouTube post it, with the caption, title and first reply above, and the other platforms keep the images. Without it, TikTok and YouTube use the shared media (they need a video). Use MP4.</p>
         </div>
         <div class="section">
           <h3>Platforms</h3>
@@ -571,56 +578,67 @@ async function viewCompose(pid, { tid, postId }, q) {
   setWhen(S.when);
   atEl.addEventListener('change', () => (S.at = new Date(atEl.value)));
 
-  // media
-  const fileEl = $('#file');
-  const renderMedia = () => {
-    $('#media').innerHTML =
-      S.media
-        .map((m, i) => `<div class="thumb">${m.type === 'video' ? `<video src="${esc(m.url)}" muted></video>` : `<img src="${esc(m.url)}" alt="">`}${locked ? '' : `<button type="button" data-rm="${i}" aria-label="Remove">×</button>`}</div>`)
-        .join('') +
-      Array.from({ length: S.uploading }, () => `<div class="thumb"><div class="bar up" style="width:0%"></div></div>`).join('') +
-      (locked ? '' : `<div class="drop" id="drop">+ Add<br>image / video</div>`);
-    $$('[data-rm]').forEach((b) => (b.onclick = () => { S.media.splice(+b.dataset.rm, 1); renderMedia(); renderPreviews(); }));
-    const drop = $('#drop');
-    if (drop) {
-      drop.onclick = () => fileEl.click();
-      drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
-      drop.ondragleave = () => drop.classList.remove('over');
-      drop.ondrop = (e) => { e.preventDefault(); upload([...e.dataTransfer.files]); };
+  // media: the shared slot, plus a video slot that TikTok and YouTube use when it's filled
+  function mediaSlot(key, box, fileEl, dropLabel, single) {
+    const render = () => {
+      box.innerHTML =
+        S[key]
+          .map((m, i) => `<div class="thumb">${m.type === 'video' ? `<video src="${esc(m.url)}" muted></video>` : `<img src="${esc(m.url)}" alt="">`}${locked ? '' : `<button type="button" data-rm="${i}" aria-label="Remove">×</button>`}</div>`)
+          .join('') +
+        Array.from({ length: S.up[key] }, () => `<div class="thumb"><div class="bar up" style="width:0%"></div></div>`).join('') +
+        (locked || (single && S[key].length + S.up[key] >= 1) ? '' : `<div class="drop">${dropLabel}</div>`);
+      $$('[data-rm]', box).forEach((b) => (b.onclick = () => { S[key].splice(+b.dataset.rm, 1); render(); renderPreviews(); }));
+      const drop = $('.drop', box);
+      if (drop) {
+        drop.onclick = () => fileEl.click();
+        drop.ondragover = (e) => { e.preventDefault(); drop.classList.add('over'); };
+        drop.ondragleave = () => drop.classList.remove('over');
+        drop.ondrop = (e) => { e.preventDefault(); upload([...e.dataTransfer.files]); };
+      }
+    };
+    async function upload(files) {
+      files = files.filter((f) => (single ? /^video\//.test(f.type) : /^(image|video)\//.test(f.type)));
+      if (single) files = files.slice(0, 1);
+      if (!files.length) return toast(single ? 'This slot takes a video file.' : 'Pick an image or video file.', true);
+      S.up[key] += files.length;
+      render();
+      await Promise.all(
+        files.map(async (file) => {
+          try {
+            const path = `projects/${pid}/media/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${file.name.replace(/[^\w.-]/g, '_')}`;
+            const task = uploadBytesResumable(sref(storage, path), file, { contentType: file.type });
+            task.on('state_changed', (st) => {
+              const pct = (st.bytesTransferred / st.totalBytes) * 100;
+              $$('.bar.up', box).forEach((bar) => (bar.style.width = `${Math.max(parseFloat(bar.style.width) || 0, pct)}%`));
+            });
+            await task;
+            const url = await getDownloadURL(task.snapshot.ref);
+            S[key].push({ path, url, type: file.type.startsWith('video') ? 'video' : 'image', contentType: file.type, size: file.size, name: file.name });
+          } catch (e) {
+            toast(`Upload failed: ${errMsg(e)}`, true);
+          } finally {
+            S.up[key]--;
+            render();
+            renderPreviews();
+          }
+        }),
+      );
     }
-  };
-  async function upload(files) {
-    files = files.filter((f) => /^(image|video)\//.test(f.type));
-    S.uploading += files.length;
-    renderMedia();
-    await Promise.all(
-      files.map(async (file) => {
-        try {
-          const path = `projects/${pid}/media/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${file.name.replace(/[^\w.-]/g, '_')}`;
-          const task = uploadBytesResumable(sref(storage, path), file, { contentType: file.type });
-          task.on('state_changed', (s) => {
-            const bars = $$('.bar.up');
-            const pct = (s.bytesTransferred / s.totalBytes) * 100;
-            bars.forEach((b) => (b.style.width = `${Math.max(parseFloat(b.style.width) || 0, pct)}%`));
-          });
-          await task;
-          const url = await getDownloadURL(task.snapshot.ref);
-          S.media.push({ path, url, type: file.type.startsWith('video') ? 'video' : 'image', contentType: file.type, size: file.size, name: file.name });
-        } catch (e) {
-          toast(`Upload failed: ${errMsg(e)}`, true);
-        } finally {
-          S.uploading--;
-          renderMedia();
-          renderPreviews();
-        }
-      }),
-    );
+    fileEl.onchange = () => { upload([...fileEl.files]); fileEl.value = ''; };
+    render();
+    return upload;
   }
-  fileEl.onchange = () => { upload([...fileEl.files]); fileEl.value = ''; };
-  renderMedia();
-  if (sp?.media?.length) upload(sp.media.map((m) => new File([m.blob], m.name, { type: m.type })));
+  const uploadMain = mediaSlot('media', $('#media'), $('#file'), '+ Add<br>image / video', false);
+  const uploadVideo = mediaSlot('video', $('#vmedia'), $('#vfile'), '+ Add<br>video', true);
+  if (sp?.media?.length) {
+    const files = sp.media.map((m) => new File([m.blob], m.name, { type: m.type }));
+    // A studio video goes to the video slot; images go to the shared slot.
+    if (files.every((f) => f.type.startsWith('video'))) uploadVideo(files);
+    else uploadMain(files);
+  }
 
   // previews
+  const mediaFor = (k) => (['tiktok', 'youtube'].includes(k) && S.video.length ? S.video : S.media);
   function renderPreviews() {
     const keys = PKEYS.filter((k) => S.platforms.has(k));
     $('#pv').innerHTML = keys.length
@@ -628,7 +646,7 @@ async function viewCompose(pid, { tid, postId }, q) {
           .map((k) => {
             const pl = PLATFORMS[k];
             const text = S.overrides[k] ?? S.text;
-            const probs = problems(k, text, S.media, S.title);
+            const probs = problems(k, text, mediaFor(k), S.title);
             const n = (pl.count || ((t) => [...t].length))(text);
             return `<div class="pv ${probs.length ? 'bad' : ''}">
             <div class="head"><span>${pl.label}${accName[k] ? ` · ${esc(accName[k])}` : ''}</span><span class="count ${n > pl.limit ? 'over' : ''}">${n}/${pl.limit}</span></div>
@@ -663,7 +681,7 @@ async function viewCompose(pid, { tid, postId }, q) {
   }
 
   async function save(status) {
-    if (S.uploading) throw new Error('Wait for uploads to finish.');
+    if (S.up.media || S.up.video) throw new Error('Wait for uploads to finish.');
     const data = {
       templateId: tid && !['blank', 'studio'].includes(tid) ? tid : null,
       templateName: tpl.name,
@@ -673,6 +691,7 @@ async function viewCompose(pid, { tid, postId }, q) {
       title: S.title.trim(),
       overrides: Object.fromEntries(Object.entries(S.overrides).filter(([k]) => S.platforms.has(k))),
       media: S.media,
+      videoMedia: S.video,
       platforms: PKEYS.filter((k) => S.platforms.has(k)),
       status,
       scheduledAt: status === 'scheduled' ? Timestamp.fromDate(S.at) : null,
@@ -690,7 +709,7 @@ async function viewCompose(pid, { tid, postId }, q) {
   }
   const blockers = () => {
     if (!S.platforms.size) return 'Pick at least one platform.';
-    const bad = [...S.platforms].map((k) => [k, problems(k, S.overrides[k] ?? S.text, S.media, S.title).filter((x) => !/skipped|is used/.test(x))]).filter(([, p]) => p.length);
+    const bad = [...S.platforms].map((k) => [k, problems(k, S.overrides[k] ?? S.text, mediaFor(k), S.title).filter((x) => !/skipped|is used/.test(x))]).filter(([, p]) => p.length);
     return bad.length ? `Fix first: ${bad.map(([k, p]) => `${PLATFORMS[k].label} ${p[0]}`).join('; ')}` : null;
   };
   const busy = (on) => ['#draft', '#go'].forEach((s) => ($(s).disabled = on));
@@ -842,10 +861,11 @@ async function viewAccounts(pid, q) {
         <div class="spread"><h3>${pl.label}</h3>${chip}</div>
         ${a?.name ? `<p>${esc(a.name)}</p>` : ''}
         ${days !== null ? `<p class="small ${days < 7 ? '' : 'muted'}" style="${days < 7 ? 'color:var(--warn)' : ''}">Access expires in ${days} days</p>` : ''}
+        ${a ? `<p class="small muted mono" style="word-break:break-all">App/client: ${esc(a.clientId || 'not recorded (connected before tracking)')}</p><div class="small mono" id="info-${k}" style="word-break:break-all"></div>` : ''}
         ${a?.status === 'choose' || (a?.choices?.length > 1) ? `<label class="f" style="margin-top:12px"><span>Post as</span><select data-choose="${k}">${a.status === 'choose' ? '<option value="">Choose…</option>' : ''}${a.choices.map((c) => `<option value="${esc(c.id)}" ${c.name === a.name ? 'selected' : ''}>${esc(c.name)}</option>`).join('')}</select></label>` : ''}
         <div class="row" style="margin-top:14px">${
           configured
-            ? `<button class="btn ${a ? '' : 'primary'} sm" data-connect="${k}">${a ? 'Reconnect' : 'Connect'}</button>${a ? `<button class="btn ghost sm danger" data-disc="${k}">Disconnect</button>` : ''}`
+            ? `<button class="btn ${a ? '' : 'primary'} sm" data-connect="${k}">${a ? 'Reconnect' : 'Connect'}</button>${a ? `<button class="btn ghost sm" data-info="${k}">Check</button><button class="btn ghost sm danger" data-disc="${k}">Disconnect</button>` : ''}`
             : `<a class="btn sm" href="#/settings">Set up ${esc(APPS[pl.app].label)} app</a>`
         }</div></div>`;
     }).join('');
@@ -859,6 +879,23 @@ async function viewAccounts(pid, q) {
           toast(errMsg(e), true);
           b.disabled = false;
         }
+      }),
+    );
+    $$('[data-info]').forEach((b) =>
+      (b.onclick = async () => {
+        const k = b.dataset.info;
+        const el = $(`#info-${k}`);
+        b.disabled = true;
+        el.textContent = 'Checking…';
+        try {
+          const r = await call('connectionInfo', { projectId: pid, platform: k });
+          const used = r.verifiedClientId || r.recordedClientId;
+          const match = used && r.configuredClientId ? (used === r.configuredClientId ? '✓ matches Settings' : '✗ differs from Settings (' + r.configuredClientId + ')') : '';
+          el.innerHTML = `${r.verifiedClientId ? `Token issued to: ${esc(r.verifiedClientId)}<br>` : ''}${esc(match)}<br><span class="muted">${esc(r.check || '')}</span>`;
+        } catch (e) {
+          el.textContent = errMsg(e);
+        }
+        b.disabled = false;
       }),
     );
     $$('[data-disc]').forEach((b) =>
