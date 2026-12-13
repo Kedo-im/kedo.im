@@ -164,7 +164,7 @@ function renderTemplate(pattern, values) {
 const routes = [
   [/^\/?$/, viewProjects],
   [/^\/settings$/, viewSettings],
-  [/^\/network$/, viewNetwork],
+  [/^\/network$/, () => (location.hash = '#/p/alke-network/network')],
   [/^\/p\/([\w-]+)$/, viewProject],
   [/^\/p\/([\w-]+)\/templates$/, viewTemplates],
   [/^\/p\/([\w-]+)\/studio$/, viewStudio],
@@ -174,6 +174,7 @@ const routes = [
   [/^\/p\/([\w-]+)\/posts$/, viewPosts],
   [/^\/p\/([\w-]+)\/accounts$/, viewAccounts],
   [/^\/p\/([\w-]+)\/log$/, viewLog],
+  [/^\/p\/(alke-network)\/network$/, viewNetwork],
 ];
 let isAdmin = false;
 async function route() {
@@ -211,7 +212,7 @@ onAuthStateChanged(auth, async (user) => {
       toast('This account does not have admin access.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(user.email)}</span><a class="btn sm ghost" href="#/network">Network activity</a><a class="btn sm ghost" href="#/settings">Settings</a><button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(user.email)}</span><a class="btn sm ghost" href="#/settings">Settings</a><button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = () => signOut(auth);
     await seed();
   } else {
@@ -281,9 +282,7 @@ async function viewProjects() {
         projects[d.id] = { id: d.id, ...p };
         return `<a class="card" href="#/p/${d.id}"><div class="eyebrow">Project</div><h3><span class="swatch" style="background:${esc(p.color || '#C46A3B')}"></span>${esc(p.name)}</h3><p class="mono small">${esc(p.url || '')}</p></a>`;
       })
-      .join('')}</div>
-    <h2 style="margin-top:28px">Network</h2>
-    <div class="grid"><a class="card" href="#/network"><div class="eyebrow">Material for posts</div><h3>Alke Network activity</h3><p>What happened across the network: launches, releases, decisions. Read it before writing posts.</p></a></div>`;
+      .join('')}</div>`;
 }
 
 async function viewProject(pid) {
@@ -296,6 +295,7 @@ async function viewProject(pid) {
       <a class="card" href="#/p/${pid}/templates"><div class="eyebrow">Create</div><h3>Social media post templates</h3><p>Write a post from a template and schedule it for every connected platform.</p></a>
       <a class="card" href="#/p/${pid}/posts"><div class="eyebrow">Queue</div><h3>Scheduled &amp; published posts</h3><p><span class="stat" id="nSched">·</span> scheduled</p></a>
       <a class="card" href="#/p/${pid}/accounts"><div class="eyebrow">Platforms</div><h3>Connected accounts</h3><p><span class="stat" id="nAcc">·</span> of ${PKEYS.length} connected</p></a>
+      ${pid === 'alke-network' ? `<a class="card" href="#/p/${pid}/network"><div class="eyebrow">Material for posts</div><h3>Network activity</h3><p>What happened across the Alke Network: launches, releases, decisions. Read it before writing posts.</p></a>` : ''}
       <a class="card" href="#/p/${pid}/log"><div class="eyebrow">Feedback</div><h3>Activity log</h3><p>What was posted, where, and anything that failed.</p></a>
     </div>`;
   cleanup.push(
@@ -959,8 +959,9 @@ async function viewLog(pid) {
 const NET_AREAS = ['network', 'dev', 'team', 'foundation', 'community'];
 const NET_STATUS = { live: ['Live', 'ok'], done: ['Done', 'ok'], in_development: ['Coming · in development', 'warn'], planned: ['Coming · planned', 'warn'] };
 
-async function viewNetwork(q) {
-  crumbs([['Projects', '#/'], ['Network activity']]);
+async function viewNetwork(pid, q) {
+  const p = await project(pid);
+  crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Network activity']]);
   const days = [7, 30, 90].includes(Number(q.get('days'))) ? Number(q.get('days')) : 7;
   view.innerHTML = `
     <h1>Alke Network activity</h1>
@@ -983,7 +984,7 @@ async function viewNetwork(q) {
       <span class="muted small" id="nc"></span>
     </div>
     <div class="list" id="nl"><p class="muted">Loading…</p></div>`;
-  $('#nd').onchange = () => (location.hash = `#/network?days=${$('#nd').value}`);
+  $('#nd').onchange = () => (location.hash = `#/p/${pid}/network?days=${$('#nd').value}`);
   let rows;
   try {
     rows = (await call('networkActivity', { action: 'list', days })).entries || [];
