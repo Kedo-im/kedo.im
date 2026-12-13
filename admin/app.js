@@ -164,6 +164,7 @@ function renderTemplate(pattern, values) {
 const routes = [
   [/^\/?$/, viewProjects],
   [/^\/settings$/, viewSettings],
+  [/^\/network$/, viewNetwork],
   [/^\/p\/([\w-]+)$/, viewProject],
   [/^\/p\/([\w-]+)\/templates$/, viewTemplates],
   [/^\/p\/([\w-]+)\/studio$/, viewStudio],
@@ -210,7 +211,7 @@ onAuthStateChanged(auth, async (user) => {
       toast('This account does not have admin access.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(user.email)}</span><a class="btn sm ghost" href="#/settings">Settings</a><button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(user.email)}</span><a class="btn sm ghost" href="#/network">Network activity</a><a class="btn sm ghost" href="#/settings">Settings</a><button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = () => signOut(auth);
     await seed();
   } else {
@@ -280,7 +281,9 @@ async function viewProjects() {
         projects[d.id] = { id: d.id, ...p };
         return `<a class="card" href="#/p/${d.id}"><div class="eyebrow">Project</div><h3><span class="swatch" style="background:${esc(p.color || '#C46A3B')}"></span>${esc(p.name)}</h3><p class="mono small">${esc(p.url || '')}</p></a>`;
       })
-      .join('')}</div>`;
+      .join('')}</div>
+    <h2 style="margin-top:28px">Network</h2>
+    <div class="grid"><a class="card" href="#/network"><div class="eyebrow">Material for posts</div><h3>Alke Network activity</h3><p>What happened across the network: launches, releases, decisions. Read it before writing posts.</p></a></div>`;
 }
 
 async function viewProject(pid) {
@@ -949,6 +952,71 @@ async function viewLog(pid) {
       draw();
     }),
   );
+}
+
+// ---------------------------------------------------------------- network activity
+
+const NET_AREAS = ['network', 'dev', 'team', 'foundation', 'community'];
+const NET_STATUS = { live: ['Live', 'ok'], done: ['Done', 'ok'], in_development: ['Coming · in development', 'warn'], planned: ['Coming · planned', 'warn'] };
+
+async function viewNetwork(q) {
+  crumbs([['Projects', '#/'], ['Network activity']]);
+  const days = [7, 30, 90].includes(Number(q.get('days'))) ? Number(q.get('days')) : 7;
+  view.innerHTML = `
+    <h1>Alke Network activity</h1>
+    <p class="lede">Milestones logged across the Alke Network: apps, chain, team, foundation and community. Material for Kedo's posts.</p>
+    <div class="banner info small">
+      <b>Writing from this log</b>
+      <ul class="notes" style="margin:6px 0 0">
+        <li>Use only what an entry says. Don't add features, dates, numbers or promises.</li>
+        <li><b>Public</b> entries may be posted. <b>Team only</b> entries are background for you: never post or mention them.</li>
+        <li><b>Live</b> / <b>Done</b> = available now. <b>Coming</b> = not yet: say it's coming, never that it's out.</li>
+        <li>No prices, markets, investment or exchange-listing talk, and no ALKE amounts.</li>
+        <li>One entry, or a few related ones, make a post; a week makes a roundup. Nothing new? Don't invent news.</li>
+      </ul>
+    </div>
+    <div class="row" style="margin-bottom:16px">
+      <select id="nd" style="max-width:160px">${[7, 30, 90].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>Last ${d} days</option>`).join('')}</select>
+      <select id="na" style="max-width:170px"><option value="">All areas</option>${NET_AREAS.map((a) => `<option value="${a}">${a}</option>`).join('')}</select>
+      <select id="np" style="max-width:200px"><option value="">All projects</option></select>
+      <select id="nv" style="max-width:190px"><option value="">Public + team only</option><option value="public">Public only</option><option value="team">Team only</option></select>
+      <span class="muted small" id="nc"></span>
+    </div>
+    <div class="list" id="nl"><p class="muted">Loading…</p></div>`;
+  $('#nd').onchange = () => (location.hash = `#/network?days=${$('#nd').value}`);
+  let rows;
+  try {
+    rows = (await call('networkActivity', { action: 'list', days })).entries || [];
+  } catch (e) {
+    $('#nl').innerHTML = `<div class="banner bad">Couldn't read the activity log: ${esc(errMsg(e))}</div>`;
+    return;
+  }
+  const projs = [...new Set(rows.map((r) => r.project))].sort();
+  $('#np').innerHTML += projs.map((p) => `<option value="${esc(p)}">${esc(p)}</option>`).join('');
+  const draw = () => {
+    const a = $('#na').value, p = $('#np').value, v = $('#nv').value;
+    const list = rows.filter((r) => (!a || r.area === a) && (!p || r.project === p) && (!v || (v === 'public') === !!r.public));
+    $('#nc').textContent = `${list.length} ${list.length === 1 ? 'entry' : 'entries'}`;
+    $('#nl').innerHTML = list.length
+      ? list
+          .map((r) => {
+            const [st, cls] = NET_STATUS[r.status] || [r.status, ''];
+            const day = new Date(r.at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+            return `<article class="card net" data-public="${r.public ? 'yes' : 'no'}">
+              <div class="meta mono small muted">${esc(day)} · ${esc(r.project)} · ${esc(r.area)}</div>
+              <h3 style="margin:6px 0 4px">${esc(r.title)}</h3>
+              <p>${esc(r.summary)}</p>
+              <div class="row" style="gap:6px;margin-top:10px">
+                <span class="chip ${cls}">${esc(st)}</span>
+                ${r.public ? '<span class="chip ok">Public · may be posted</span>' : '<span class="chip bad">Team only · do not post</span>'}
+                ${r.link ? `<a class="chip accent" href="${esc(r.link)}" target="_blank" rel="noopener">link ↗</a>` : ''}
+              </div></article>`;
+          })
+          .join('')
+      : '<div class="empty">Nothing logged in this period.</div>';
+  };
+  ['#na', '#np', '#nv'].forEach((id) => ($(id).onchange = draw));
+  draw();
 }
 
 // ---------------------------------------------------------------- settings
