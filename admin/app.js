@@ -1252,8 +1252,8 @@ async function viewTeam() {
         ? members
             .map(
               (m) => `<div class="card spread"><div><b>${esc(m.name)}</b> <span class="muted small">${esc(m.email)}</span><p class="small">${esc(roleText(m))}</p>
-              ${m.lastReportAt ? `<p class="small muted">Last report ${fmt(m.lastReportAt)}</p>` : ''}</div>
-              <div class="row"><button class="btn sm ghost" data-edit="${esc(m.uid)}">Edit</button><button class="btn sm ghost" data-reset="${esc(m.email)}">Send password email</button><button class="btn sm ghost danger" data-del="${esc(m.uid)}">Remove</button></div></div>`,
+              ${m.invitedAt ? `<p class="small muted">Invited ${fmt(m.invitedAt)}</p>` : ''}${m.lastReportAt ? `<p class="small muted">Last report ${fmt(m.lastReportAt)}</p>` : ''}</div>
+              <div class="row"><button class="btn sm ghost" data-edit="${esc(m.uid)}">Edit</button><button class="btn sm ghost" data-invite="${esc(m.uid)}">Resend invite</button><button class="btn sm ghost danger" data-del="${esc(m.uid)}">Remove</button></div></div>`,
             )
             .join('')
         : '<div class="empty">No one yet besides the admins.</div>'
@@ -1302,10 +1302,9 @@ async function viewTeam() {
     try {
       const email = el('email').value.trim();
       const r = await call('team', { action: 'saveMember', email, name: el('pname').value, projects });
-      if (r.created) {
-        await sendPasswordResetEmail(auth, email);
-        toast(`Added. ${email} got an email to set their password.`);
-      } else toast('Saved.');
+      if (r.invited) toast(`Saved. ${email} got the invite email: how to sign in, and a link to set their password.`);
+      else if (r.inviteError) toast(`Saved, but the invite email wasn't sent (${r.inviteError}). Use Resend invite.`, true);
+      else toast('Saved.');
       viewTeam();
     } catch (er) {
       toast(errMsg(er), true);
@@ -1314,19 +1313,21 @@ async function viewTeam() {
   };
   $('#tl').onclick = async (e) => {
     const ed = e.target.closest('[data-edit]');
-    const rs = e.target.closest('[data-reset]');
+    const rs = e.target.closest('[data-invite]');
     const del = e.target.closest('[data-del]');
     if (ed) {
       fill(members.find((m) => m.uid === ed.dataset.edit));
       window.scrollTo(0, 0);
     }
     if (rs) {
+      rs.disabled = true;
       try {
-        await sendPasswordResetEmail(auth, rs.dataset.reset);
-        toast('Password email sent.');
+        await call('team', { action: 'invite', uid: rs.dataset.invite });
+        toast('Invite sent again.');
       } catch (er) {
         toast(errMsg(er), true);
       }
+      rs.disabled = false;
     }
     if (del) {
       if (del.dataset.sure !== '1') {
