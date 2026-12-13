@@ -175,15 +175,40 @@ const routes = [
   [/^\/p\/([\w-]+)\/accounts$/, viewAccounts],
   [/^\/p\/([\w-]+)\/log$/, viewLog],
   [/^\/p\/(alke-network)\/network$/, viewNetwork],
+  [/^\/p\/(alke-network)\/reports$/, viewReports],
+  [/^\/team$/, viewTeam],
 ];
-let isAdmin = false;
+// Who is signed in: admins (admins/{uid}) see everything; team members
+// (members/{uid}) see their projects, and in each only what their roles allow.
+let me = null;
+const REPORT_PROJECT = 'alke-network';
+const isAdmin = () => !!me?.admin;
+const inProject = (pid) => isAdmin() || !!me?.projects?.[pid];
+const canMedia = (pid) => isAdmin() || me?.projects?.[pid]?.media === true;
+const isLead = () => isAdmin() || me?.projects?.[REPORT_PROJECT]?.lead === true;
+/** May [me] open [path]? (The rules and functions check again; this only keeps the screens honest.) */
+function allowed(path) {
+  if (/^\/(settings|team)$/.test(path)) return isAdmin();
+  const m = path.match(/^\/p\/([\w-]+)(?:\/([\w-]+))?/);
+  if (!m) return true;
+  const [, pid, sub] = m;
+  if (!sub) return inProject(pid);
+  if (sub === 'network') return inProject(pid);
+  if (sub === 'reports') return pid === REPORT_PROJECT && isLead();
+  return canMedia(pid);
+}
+
 async function route() {
   cleanup.forEach((f) => f());
   cleanup = [];
   document.body.classList.remove('wide');
-  if (!auth.currentUser || !isAdmin) return viewLogin();
+  if (!auth.currentUser || !me) return viewLogin();
   const [path, qs] = location.hash.replace(/^#/, '').split('?');
   const q = new URLSearchParams(qs || '');
+  if (!allowed(path)) {
+    location.hash = '#/';
+    return;
+  }
   for (const [re, fn] of routes) {
     const m = path.match(re);
     if (m) {
@@ -202,19 +227,27 @@ async function route() {
 window.addEventListener('hashchange', route);
 
 onAuthStateChanged(auth, async (user) => {
-  isAdmin = false;
+  me = null;
   if (user) {
+    let admin = null;
+    let member = null;
     try {
-      isAdmin = (await getDoc(doc(db, 'admins', user.uid))).exists();
+      admin = await getDoc(doc(db, 'admins', user.uid));
     } catch {}
-    if (!isAdmin) {
+    try {
+      member = await getDoc(doc(db, 'members', user.uid));
+    } catch {}
+    const m = member?.exists() && member.get('active') !== false ? member.data() : null;
+    if (admin?.exists()) me = { admin: true, name: admin.get('name') || '', projects: {} };
+    else if (m && Object.keys(m.projects || {}).length) me = { admin: false, name: m.name || '', projects: m.projects };
+    if (!me) {
       await signOut(auth);
-      toast('This account does not have admin access.', true);
+      toast('This account has no access yet. Ask an admin to add you to the team.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(user.email)}</span><a class="btn sm ghost" href="#/settings">Settings</a><button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = () => signOut(auth);
-    await seed();
+    if (isAdmin()) await seed();
   } else {
     $('#who').innerHTML = '';
   }
@@ -243,9 +276,10 @@ function viewLogin() {
   view.innerHTML = `
   <form class="login card" id="f">
     <h1>Sign in</h1>
-    <p class="lede">Kedo admin: manage the projects Kedo runs.</p>
+    <p class="lede">Kedo: the team's place for the projects Kedo runs.</p>
     <label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
     <label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
+    <p class="small muted">New to the team? Use <b>Forgot password?</b> with your email to set your password.</p>
     <p class="err" id="err"></p>
     <div class="spread"><button class="btn ghost sm" type="button" id="reset">Forgot password?</button><button class="btn primary">Sign in</button></div>
   </form>`;
@@ -272,11 +306,21 @@ function viewLogin() {
 
 async function viewProjects() {
   crumbs([['Projects']]);
-  const snap = await getDocs(query(collection(db, 'projects'), orderBy('order')));
+  let docs;
+  if (isAdmin()) docs = (await getDocs(query(collection(db, 'projects'), orderBy('order')))).docs;
+  else {
+    docs = (await Promise.all(Object.keys(me.projects).map((id) => getDoc(doc(db, 'projects', id)).catch(() => null))))
+      .filter((d) => d?.exists())
+      .sort((a, b) => (a.get('order') || 0) - (b.get('order') || 0));
+    if (docs.length === 1) {
+      location.hash = `#/p/${docs[0].id}`;
+      return;
+    }
+  }
   view.innerHTML = `
     <h1>Projects</h1>
-    <p class="lede">The networks Kedo runs. Open one to manage its posts, accounts and log.</p>
-    <div class="grid">${snap.docs
+    <p class="lede">The networks Kedo runs. Open one to see what you work on there.</p>
+    <div class="grid">${docs
       .map((d) => {
         const p = d.data();
         projects[d.id] = { id: d.id, ...p };
@@ -292,12 +336,14 @@ async function viewProject(pid) {
     <h1><span class="swatch" style="background:${esc(p.color)}"></span>${esc(p.name)}</h1>
     <p class="lede">${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a>` : ''}</p>
     <div class="grid">
-      <a class="card" href="#/p/${pid}/templates"><div class="eyebrow">Create</div><h3>Social media post templates</h3><p>Write a post from a template and schedule it for every connected platform.</p></a>
+      ${canMedia(pid) ? `<a class="card" href="#/p/${pid}/templates"><div class="eyebrow">Create</div><h3>Social media post templates</h3><p>Write a post from a template and schedule it for every connected platform.</p></a>
       <a class="card" href="#/p/${pid}/posts"><div class="eyebrow">Queue</div><h3>Scheduled &amp; published posts</h3><p><span class="stat" id="nSched">·</span> scheduled</p></a>
-      <a class="card" href="#/p/${pid}/accounts"><div class="eyebrow">Platforms</div><h3>Connected accounts</h3><p><span class="stat" id="nAcc">·</span> of ${PKEYS.length} connected</p></a>
-      ${pid === 'alke-network' ? `<a class="card" href="#/p/${pid}/network"><div class="eyebrow">Material for posts</div><h3>Network activity</h3><p>What happened across the Alke Network: launches, releases, decisions. Read it before writing posts.</p></a>` : ''}
-      <a class="card" href="#/p/${pid}/log"><div class="eyebrow">Feedback</div><h3>Activity log</h3><p>What was posted, where, and anything that failed.</p></a>
+      <a class="card" href="#/p/${pid}/accounts"><div class="eyebrow">Platforms</div><h3>Connected accounts</h3><p><span class="stat" id="nAcc">·</span> of ${PKEYS.length} connected</p></a>` : ''}
+      ${pid === REPORT_PROJECT && isLead() ? `<a class="card" href="#/p/${pid}/reports"><div class="eyebrow">Team</div><h3>Reports</h3><p>Report what your team did: ${esc(leadTypesText())}. It goes into the Alke Network activity log.</p></a>` : ''}
+      ${pid === REPORT_PROJECT ? `<a class="card" href="#/p/${pid}/network"><div class="eyebrow">${canMedia(pid) ? 'Material for posts' : 'Across the network'}</div><h3>Network activity</h3><p>What happened across the Alke Network: launches, releases, decisions, team reports.</p></a>` : ''}
+      ${canMedia(pid) ? `<a class="card" href="#/p/${pid}/log"><div class="eyebrow">Feedback</div><h3>Activity log</h3><p>What was posted, where, and anything that failed.</p></a>` : ''}
     </div>`;
+  if (!canMedia(pid)) return;
   cleanup.push(
     onSnapshot(collection(db, 'projects', pid, 'posts'), (s) => {
       const el = $('#nSched');
@@ -1004,20 +1050,299 @@ async function viewNetwork(pid, q) {
             const [st, cls] = NET_STATUS[r.status] || [r.status, ''];
             const day = new Date(r.at).toLocaleDateString(undefined, { dateStyle: 'medium' });
             return `<article class="card net" data-public="${r.public ? 'yes' : 'no'}">
-              <div class="meta mono small muted">${esc(day)} · ${esc(r.project)} · ${esc(r.area)}</div>
+              <div class="meta mono small muted">${esc(day)} · ${esc(r.project)} · ${esc(r.area)}${r.kind ? ` · ${esc(REPORT_TYPES[r.kind] || r.kind)}` : ''}${r.byName ? ` · by ${esc(r.byName)}` : ''}</div>
               <h3 style="margin:6px 0 4px">${esc(r.title)}</h3>
               <p>${esc(r.summary)}</p>
               <div class="row" style="gap:6px;margin-top:10px">
                 <span class="chip ${cls}">${esc(st)}</span>
                 ${r.public ? '<span class="chip ok">Public · may be posted</span>' : '<span class="chip bad">Team only · do not post</span>'}
                 ${r.link ? `<a class="chip accent" href="${esc(r.link)}" target="_blank" rel="noopener">link ↗</a>` : ''}
+                ${isAdmin() ? `<button class="btn sm ghost" data-pub="${esc(r.id)}" data-to="${r.public ? '' : '1'}">${r.public ? 'Make team only' : 'Make public'}</button>` : ''}
               </div></article>`;
           })
           .join('')
       : '<div class="empty">Nothing logged in this period.</div>';
   };
   ['#na', '#np', '#nv'].forEach((id) => ($(id).onchange = draw));
+  $('#nl').onclick = async (e) => {
+    const b = e.target.closest('[data-pub]');
+    if (!b) return;
+    b.disabled = true;
+    try {
+      await call('reports', { action: 'publish', id: b.dataset.pub, public: !!b.dataset.to });
+      const r = rows.find((x) => x.id === b.dataset.pub);
+      if (r) r.public = !!b.dataset.to;
+      toast(b.dataset.to ? 'Public: Kedo may use it.' : 'Team only now.');
+      draw();
+    } catch (er) {
+      toast(errMsg(er), true);
+      b.disabled = false;
+    }
+  };
   draw();
+}
+
+// ---------------------------------------------------------------- reports (leads)
+
+const REPORT_TYPES = { foundation: 'Foundation', community: 'Community activity', ambassadors: 'Ambassador activity', team: 'Team activity' };
+const REPORT_STATUS = { done: 'Done', live: 'Live (available now)', in_development: 'In development (coming)', planned: 'Planned (coming)' };
+const leadTypes = () => (isAdmin() ? Object.keys(REPORT_TYPES) : me?.projects?.[REPORT_PROJECT]?.reports || []);
+const leadTypesText = () => leadTypes().map((t) => REPORT_TYPES[t]?.toLowerCase()).join(', ');
+const today = () => localInput(new Date()).slice(0, 10);
+
+async function viewReports(pid, q) {
+  const p = await project(pid);
+  crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Reports']]);
+  const types = leadTypes();
+  const days = [7, 30, 90].includes(Number(q.get('days'))) ? Number(q.get('days')) : 30;
+  view.innerHTML = `
+    <h1>Team reports</h1>
+    <p class="lede">What your team did, in a few plain lines. Each report goes into the Alke Network activity log, signed with your name; Kedo and the team read it there.</p>
+    <form class="card" id="rf" style="margin-bottom:24px">
+      <input type="hidden" name="rid">
+      <div class="row" style="align-items:flex-end">
+        <label class="f" style="flex:1;min-width:200px"><span>Type of report</span><select name="type">${types.map((t) => `<option value="${t}">${esc(REPORT_TYPES[t])}</option>`).join('')}</select></label>
+        <label class="f" style="flex:1;min-width:200px"><span>Status</span><select name="status">${Object.entries(REPORT_STATUS).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('')}</select></label>
+        <label class="f" style="width:170px"><span>Date</span><input type="date" name="at" required></label>
+      </div>
+      <label class="f"><span>Title: one plain line</span><input type="text" name="title" maxlength="120" required placeholder="e.g. Ambassadors held their first meetup in Accra"></label>
+      <label class="f"><span>Summary: 1–3 sentences on what happened, for people who weren't there</span><textarea name="summary" rows="3" maxlength="600" required></textarea></label>
+      <label class="f"><span>Link (optional, https://)</span><input type="url" name="link" placeholder="https://"></label>
+      <p class="small muted">No names of members, emails, wallet addresses or IDs; no amounts, prices or investment talk. The log refuses most of these.</p>
+      <div class="spread">
+        <label class="check"><input type="checkbox" name="pub">May be shared with the community (Kedo may post about it)</label>
+        <div class="row"><button type="button" class="btn ghost" id="rcancel" hidden>Cancel edit</button><button class="btn primary" id="rsave">Add report</button></div>
+      </div>
+    </form>
+    <div class="spread"><h2 style="margin:0">Team reports</h2>
+      <select id="rd" style="max-width:160px">${[7, 30, 90].map((d) => `<option value="${d}" ${d === days ? 'selected' : ''}>Last ${d} days</option>`).join('')}</select></div>
+    <p class="small muted">You can change or remove your own reports for 7 days.</p>
+    <div class="list" id="rl"><p class="muted">Loading…</p></div>`;
+  const f = $('#rf');
+  const el = (n) => f.elements.namedItem(n);
+  el('at').value = today();
+  $('#rd').onchange = () => (location.hash = `#/p/${pid}/reports?days=${$('#rd').value}`);
+  let rows = [];
+  const reset = () => {
+    f.reset();
+    el('rid').value = '';
+    el('at').value = today();
+    $('#rsave').textContent = 'Add report';
+    $('#rcancel').hidden = true;
+  };
+  $('#rcancel').onclick = reset;
+  const load = async () => {
+    try {
+      rows = (await call('reports', { action: 'list', days })).entries || [];
+    } catch (e) {
+      $('#rl').innerHTML = `<div class="banner bad">${esc(errMsg(e))}</div>`;
+      return;
+    }
+    $('#rl').innerHTML = rows.length
+      ? rows
+          .map((r) => {
+            const day = new Date(r.at).toLocaleDateString(undefined, { dateStyle: 'medium' });
+            return `<article class="card">
+              <div class="meta mono small muted">${esc(day)} · ${esc(REPORT_TYPES[r.kind] || r.kind || r.area)} · by ${esc(r.mine ? 'you' : r.byName || 'team')}</div>
+              <h3 style="margin:6px 0 4px">${esc(r.title)}</h3>
+              <p>${esc(r.summary)}</p>
+              <div class="row" style="gap:6px;margin-top:10px">
+                <span class="chip">${esc(REPORT_STATUS[r.status] || r.status)}</span>
+                ${r.public ? '<span class="chip ok">Public</span>' : '<span class="chip">Team only</span>'}
+                ${r.link ? `<a class="chip accent" href="${esc(r.link)}" target="_blank" rel="noopener">link ↗</a>` : ''}
+                ${r.editable ? `<button class="btn sm ghost" data-edit="${esc(r.id)}">Edit</button><button class="btn sm ghost danger" data-del="${esc(r.id)}">Remove</button>` : ''}
+              </div></article>`;
+          })
+          .join('')
+      : '<div class="empty">No team reports in this period yet.</div>';
+  };
+  $('#rl').onclick = async (e) => {
+    const ed = e.target.closest('[data-edit]');
+    const del = e.target.closest('[data-del]');
+    if (ed) {
+      const r = rows.find((x) => x.id === ed.dataset.edit);
+      if (!r) return;
+      el('rid').value = r.id;
+      if (types.includes(r.kind)) el('type').value = r.kind;
+      el('status').value = r.status in REPORT_STATUS ? r.status : 'done';
+      el('at').value = r.at.slice(0, 10);
+      el('title').value = r.title;
+      el('summary').value = r.summary;
+      el('link').value = r.link || '';
+      el('pub').checked = !!r.public;
+      $('#rsave').textContent = 'Save changes';
+      $('#rcancel').hidden = false;
+      window.scrollTo(0, 0);
+    }
+    if (del) {
+      if (del.dataset.sure !== '1') {
+        del.dataset.sure = '1';
+        del.textContent = 'Sure? Remove';
+        return;
+      }
+      del.disabled = true;
+      try {
+        await call('reports', { action: 'remove', id: del.dataset.del });
+        toast('Removed.');
+        load();
+      } catch (er) {
+        toast(errMsg(er), true);
+        del.disabled = false;
+      }
+    }
+  };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const btn = $('#rsave');
+    btn.disabled = true;
+    const id = el('rid').value;
+    const data = { type: el('type').value, status: el('status').value, at: el('at').value, title: el('title').value, summary: el('summary').value, link: el('link').value.trim(), public: el('pub').checked };
+    try {
+      if (id) await call('reports', { action: 'edit', id, ...data });
+      else await call('reports', { action: 'add', ...data });
+      toast(id ? 'Saved.' : 'Added to the activity log.');
+      reset();
+      load();
+    } catch (er) {
+      toast(errMsg(er), true);
+    } finally {
+      btn.disabled = false;
+    }
+  };
+  load();
+}
+
+// ---------------------------------------------------------------- team (admins)
+
+async function viewTeam() {
+  crumbs([['Projects', '#/'], ['Team']]);
+  view.innerHTML = '<p class="muted">Loading…</p>';
+  const [res, projSnap] = await Promise.all([call('team', { action: 'members' }), getDocs(query(collection(db, 'projects'), orderBy('order')))]);
+  const projs = projSnap.docs.map((d) => ({ id: d.id, name: d.get('name') }));
+  const members = res.members || [];
+  const roleText = (m) =>
+    Object.entries(m.projects || {})
+      .map(([pid, r]) => `${projs.find((x) => x.id === pid)?.name || pid}: ${[r.media ? 'Media' : '', r.lead ? `Lead (${(r.reports || []).map((t) => REPORT_TYPES[t]).join(', ')})` : ''].filter(Boolean).join(' + ')}`)
+      .join(' · ');
+  view.innerHTML = `
+    <h1>Team</h1>
+    <p class="lede">Who can sign in to Kedo, and what each person sees. <b>Media</b>: a project's posts, templates and accounts. <b>Lead</b>: reports into the Alke Network activity log, of the types you tick.</p>
+    <div class="card" style="margin-bottom:20px"><div class="spread"><div><b>Your name on reports</b><p class="small muted" style="margin:2px 0 0">Signs the reports you file as an admin.</p></div>
+      <form class="row" id="myn"><input type="text" name="myname" value="${esc(me.name)}" placeholder="Your name" style="max-width:220px"><button class="btn sm">Save</button></form></div></div>
+    <form class="card" id="tf" style="margin-bottom:24px">
+      <h3 id="tft">Add a person</h3>
+      <div class="row">
+        <label class="f" style="flex:1;min-width:220px"><span>Email (their login)</span><input type="email" name="email" required></label>
+        <label class="f" style="flex:1;min-width:200px"><span>Name (signs their reports)</span><input type="text" name="pname" maxlength="60" required></label>
+      </div>
+      ${projs
+        .map(
+          (p) => `<fieldset class="card" style="margin:10px 0;padding:12px" data-p="${esc(p.id)}"><legend class="small">${esc(p.name)}</legend>
+          <div class="row"><label class="check"><input type="checkbox" data-r="media">Media (posts, templates, accounts)</label>
+          ${p.id === REPORT_PROJECT ? `<label class="check"><input type="checkbox" data-r="lead">Lead (files reports)</label>` : ''}</div>
+          ${p.id === REPORT_PROJECT ? `<div class="row small" style="margin-top:8px"><span class="muted">Report types:</span>${Object.entries(REPORT_TYPES).map(([k, v]) => `<label class="check"><input type="checkbox" data-rt="${k}">${esc(v)}</label>`).join('')}</div>` : ''}
+        </fieldset>`,
+        )
+        .join('')}
+      <div class="row" style="justify-content:flex-end"><button type="button" class="btn ghost" id="tcancel" hidden>Cancel</button><button class="btn primary" id="tsave">Add and send invite</button></div>
+    </form>
+    <h2>People</h2>
+    <div class="list" id="tl">${
+      members.length
+        ? members
+            .map(
+              (m) => `<div class="card spread"><div><b>${esc(m.name)}</b> <span class="muted small">${esc(m.email)}</span><p class="small">${esc(roleText(m))}</p>
+              ${m.lastReportAt ? `<p class="small muted">Last report ${fmt(m.lastReportAt)}</p>` : ''}</div>
+              <div class="row"><button class="btn sm ghost" data-edit="${esc(m.uid)}">Edit</button><button class="btn sm ghost" data-reset="${esc(m.email)}">Send password email</button><button class="btn sm ghost danger" data-del="${esc(m.uid)}">Remove</button></div></div>`,
+            )
+            .join('')
+        : '<div class="empty">No one yet besides the admins.</div>'
+    }</div>`;
+  const f = $('#tf');
+  const el = (n) => f.elements.namedItem(n);
+  $('#myn').onsubmit = async (e) => {
+    e.preventDefault();
+    const name = e.target.elements.namedItem('myname').value.trim();
+    try {
+      await call('team', { action: 'setMyName', name });
+      me.name = name;
+      toast('Saved.');
+    } catch (er) {
+      toast(errMsg(er), true);
+    }
+  };
+  const fill = (m) => {
+    f.reset();
+    el('email').value = m?.email || '';
+    el('email').readOnly = !!m;
+    el('pname').value = m?.name || '';
+    $$('fieldset[data-p]', f).forEach((fs) => {
+      const r = m?.projects?.[fs.dataset.p] || {};
+      fs.querySelector('[data-r=media]').checked = !!r.media;
+      const lead = fs.querySelector('[data-r=lead]');
+      if (lead) lead.checked = !!r.lead;
+      $$('[data-rt]', fs).forEach((c) => (c.checked = (r.reports || []).includes(c.dataset.rt)));
+    });
+    $('#tft').textContent = m ? `Edit ${m.name}` : 'Add a person';
+    $('#tsave').textContent = m ? 'Save' : 'Add and send invite';
+    $('#tcancel').hidden = !m;
+  };
+  $('#tcancel').onclick = () => fill(null);
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    const projects = {};
+    $$('fieldset[data-p]', f).forEach((fs) => {
+      const media = fs.querySelector('[data-r=media]').checked;
+      const lead = !!fs.querySelector('[data-r=lead]')?.checked;
+      const reports = $$('[data-rt]', fs).filter((c) => c.checked).map((c) => c.dataset.rt);
+      if (media || lead) projects[fs.dataset.p] = { media, lead, reports };
+    });
+    const btn = $('#tsave');
+    btn.disabled = true;
+    try {
+      const email = el('email').value.trim();
+      const r = await call('team', { action: 'saveMember', email, name: el('pname').value, projects });
+      if (r.created) {
+        await sendPasswordResetEmail(auth, email);
+        toast(`Added. ${email} got an email to set their password.`);
+      } else toast('Saved.');
+      viewTeam();
+    } catch (er) {
+      toast(errMsg(er), true);
+      btn.disabled = false;
+    }
+  };
+  $('#tl').onclick = async (e) => {
+    const ed = e.target.closest('[data-edit]');
+    const rs = e.target.closest('[data-reset]');
+    const del = e.target.closest('[data-del]');
+    if (ed) {
+      fill(members.find((m) => m.uid === ed.dataset.edit));
+      window.scrollTo(0, 0);
+    }
+    if (rs) {
+      try {
+        await sendPasswordResetEmail(auth, rs.dataset.reset);
+        toast('Password email sent.');
+      } catch (er) {
+        toast(errMsg(er), true);
+      }
+    }
+    if (del) {
+      if (del.dataset.sure !== '1') {
+        del.dataset.sure = '1';
+        del.textContent = 'Sure? Remove';
+        return;
+      }
+      try {
+        await call('team', { action: 'removeMember', uid: del.dataset.del });
+        toast('Removed: they can no longer sign in.');
+        viewTeam();
+      } catch (er) {
+        toast(errMsg(er), true);
+      }
+    }
+  };
 }
 
 // ---------------------------------------------------------------- settings
