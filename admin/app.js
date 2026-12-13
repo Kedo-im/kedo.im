@@ -1108,7 +1108,7 @@ async function viewReports(pid, q) {
       <label class="f"><span>Title: one plain line</span><input type="text" name="title" maxlength="120" required placeholder="e.g. Ambassadors held their first meetup in Accra"></label>
       <label class="f"><span>Summary: 1–3 sentences on what happened, for people who weren't there</span><textarea name="summary" rows="3" maxlength="600" required></textarea></label>
       <label class="f"><span>Link (optional, https://)</span><input type="url" name="link" placeholder="https://"></label>
-      <p class="small muted">No names of members, emails, wallet addresses or IDs; no amounts, prices or investment talk. The log refuses most of these.</p>
+      <p class="small muted">No names of members, emails, wallet addresses or IDs; no coin amounts (ALKE, MAH…), prices or investment talk. Money figures (budgets, cash on hand) are fine while the report is team only, not when it's shared with the community. The log refuses most of these.</p>
       <div class="spread">
         <label class="check"><input type="checkbox" name="pub">May be shared with the community (Kedo may post about it)</label>
         <div class="row"><button type="button" class="btn ghost" id="rcancel" hidden>Cancel edit</button><button class="btn primary" id="rsave">Add report</button></div>
