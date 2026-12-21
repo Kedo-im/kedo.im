@@ -9,6 +9,7 @@ import {
 import { getStorage, ref as sref, uploadBytesResumable, getDownloadURL } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-storage.js';
 import { getFunctions, httpsCallable } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-functions.js';
 import { firebaseConfig, FUNCTIONS_REGION, SEED_PROJECTS, SEED_TEMPLATES, STUDIOS } from './config.js';
+import { initStudio } from './ms.js';
 
 const app = initializeApp(firebaseConfig);
 const auth = getAuth(app);
@@ -159,6 +160,20 @@ function renderTemplate(pattern, values) {
     .trim();
 }
 
+// ---------------------------------------------------------------- marketing studio (ms.js)
+
+/** Upload a file to the project's media folder (allowed by the storage rules); returns its path. */
+function uploadMedia(pid, file) {
+  const path = `projects/${pid}/media/${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${file.name.replace(/[^\w.-]/g, '_')}`;
+  return new Promise((resolve, reject) => {
+    uploadBytesResumable(sref(storage, path), file, { contentType: file.type }).on('state_changed', null, reject, () => resolve(path));
+  });
+}
+const MS = initStudio({
+  $, $$, esc, view, toast, errMsg, fmt, crumbs, project, call, isAdmin: () => isAdmin(), onCleanup: (f) => cleanup.push(f),
+  PLATFORMS, PKEYS, uploadMedia,
+});
+
 // ---------------------------------------------------------------- router
 
 const routes = [
@@ -168,6 +183,8 @@ const routes = [
   [/^\/p\/([\w-]+)$/, viewProject],
   [/^\/p\/([\w-]+)\/templates$/, viewTemplates],
   [/^\/p\/([\w-]+)\/studio$/, viewStudio],
+  [/^\/p\/([\w-]+)\/ms$/, (pid, q) => MS.viewMS(pid, q)],
+  [/^\/p\/([\w-]+)\/ms\/c\/([\w-]+)$/, (pid, id) => MS.viewItem(pid, id)],
   [/^\/p\/([\w-]+)\/templates\/([\w-]+)\/edit$/, viewTemplateEdit],
   [/^\/p\/([\w-]+)\/compose\/([\w-]+)$/, (pid, tid, q) => viewCompose(pid, { tid }, q)],
   [/^\/p\/([\w-]+)\/posts\/([\w-]+)\/edit$/, (pid, postId, q) => viewCompose(pid, { postId }, q)],
@@ -193,7 +210,7 @@ function allowed(path) {
   if (!m) return true;
   const [, pid, sub] = m;
   if (!sub) return inProject(pid);
-  if (sub === 'network') return inProject(pid);
+  if (sub === 'network' || sub === 'ms') return inProject(pid);
   if (sub === 'reports') return pid === REPORT_PROJECT && isLead();
   return canMedia(pid);
 }
@@ -336,6 +353,7 @@ async function viewProject(pid) {
     <h1><span class="swatch" style="background:${esc(p.color)}"></span>${esc(p.name)}</h1>
     <p class="lede">${p.url ? `<a href="${esc(p.url)}" target="_blank" rel="noopener">${esc(p.url)}</a>` : ''}</p>
     <div class="grid">
+      ${p.studio ? `<a class="card" href="#/p/${pid}/ms"><div class="eyebrow">AI team</div><h3>Marketing Studio</h3><p>Campaigns, creative and approvals with Claude, GPT Dot and Muse. <span class="stat" id="nRev">·</span> waiting for review</p></a>` : ''}
       ${canMedia(pid) ? `<a class="card" href="#/p/${pid}/templates"><div class="eyebrow">Create</div><h3>Social media post templates</h3><p>Write a post from a template and schedule it for every connected platform.</p></a>
       <a class="card" href="#/p/${pid}/posts"><div class="eyebrow">Queue</div><h3>Scheduled &amp; published posts</h3><p><span class="stat" id="nSched">·</span> scheduled</p></a>
       <a class="card" href="#/p/${pid}/accounts"><div class="eyebrow">Platforms</div><h3>Connected accounts</h3><p><span class="stat" id="nAcc">·</span> of ${PKEYS.length} connected</p></a>` : ''}
@@ -343,6 +361,7 @@ async function viewProject(pid) {
       ${pid === REPORT_PROJECT ? `<a class="card" href="#/p/${pid}/network"><div class="eyebrow">${canMedia(pid) ? 'Material for posts' : 'Across the network'}</div><h3>Network activity</h3><p>What happened across the Alke Network: launches, releases, decisions, team reports.</p></a>` : ''}
       ${canMedia(pid) ? `<a class="card" href="#/p/${pid}/log"><div class="eyebrow">Feedback</div><h3>Activity log</h3><p>What was posted, where, and anything that failed.</p></a>` : ''}
     </div>`;
+  if (p.studio) call('studio', { brandId: pid, action: 'dashboard' }).then((d) => { const el = $('#nRev'); if (el) el.textContent = d.approvals.length; }).catch(() => { const el = $('#nRev'); if (el) el.textContent = '-'; });
   if (!canMedia(pid)) return;
   cleanup.push(
     onSnapshot(collection(db, 'projects', pid, 'posts'), (s) => {
@@ -840,6 +859,15 @@ async function viewPosts(pid) {
       .join('');
     const errs = Object.entries(x.results || {}).filter(([, r]) => r.status === 'failed');
     const acts = [];
+    // Marketing Studio posts carry an approved version: they are changed only in the studio.
+    if (x.source === 'studio') {
+      acts.push(`<a class="btn sm" href="#/p/${pid}/ms/c/${esc(x.contentId)}">Open in studio</a>`);
+      if (['failed', 'partial'].includes(x.status)) acts.push(`<button class="btn sm primary" data-now="${x.id}">Retry failed</button>`);
+      return `<div class="item">${thumb}<div><div class="meta">${when} · <span class="chip accent">Studio ${esc(x.contentId)} ${esc(x.versionId || '')}</span></div>
+      ${x.title ? `<h3>${esc(x.title)}</h3>` : ''}<div class="txt">${esc(x.text)}</div><div class="chips">${chips}</div>
+      ${errs.map(([k, r]) => `<div class="small" style="color:var(--bad);margin-top:6px">${esc(PLATFORMS[k]?.label || k)}: ${esc(r.error)}</div>`).join('')}</div>
+      <div class="acts">${acts.join('')}</div></div>`;
+    }
     if (['draft', 'scheduled', 'failed', 'partial'].includes(x.status)) acts.push(`<a class="btn sm" href="#/p/${pid}/posts/${x.id}/edit">Edit</a>`);
     if (['draft', 'scheduled'].includes(x.status)) acts.push(`<button class="btn sm" data-now="${x.id}">Publish now</button>`);
     if (['failed', 'partial'].includes(x.status)) acts.push(`<button class="btn sm primary" data-now="${x.id}">Retry failed</button>`);
@@ -1222,7 +1250,7 @@ async function viewTeam() {
   const members = res.members || [];
   const roleText = (m) =>
     Object.entries(m.projects || {})
-      .map(([pid, r]) => `${projs.find((x) => x.id === pid)?.name || pid}: ${[r.media ? 'Media' : '', r.lead ? `Lead (${(r.reports || []).map((t) => REPORT_TYPES[t]).join(', ')})` : ''].filter(Boolean).join(' + ')}`)
+      .map(([pid, r]) => `${projs.find((x) => x.id === pid)?.name || pid}: ${[r.media ? 'Media' : '', r.studio === 'executive' ? 'Approver' : '', r.lead ? `Lead (${(r.reports || []).map((t) => REPORT_TYPES[t]).join(', ')})` : ''].filter(Boolean).join(' + ')}`)
       .join(' · ');
   view.innerHTML = `
     <h1>Team</h1>
@@ -1239,6 +1267,7 @@ async function viewTeam() {
         .map(
           (p) => `<fieldset class="card" style="margin:10px 0;padding:12px" data-p="${esc(p.id)}"><legend class="small">${esc(p.name)}</legend>
           <div class="row"><label class="check"><input type="checkbox" data-r="media">Media (posts, templates, accounts)</label>
+          <label class="check"><input type="checkbox" data-r="approver">Approver (Marketing Studio)</label>
           ${p.id === REPORT_PROJECT ? `<label class="check"><input type="checkbox" data-r="lead">Lead (files reports)</label>` : ''}</div>
           ${p.id === REPORT_PROJECT ? `<div class="row small" style="margin-top:8px"><span class="muted">Report types:</span>${Object.entries(REPORT_TYPES).map(([k, v]) => `<label class="check"><input type="checkbox" data-rt="${k}">${esc(v)}</label>`).join('')}</div>` : ''}
         </fieldset>`,
@@ -1279,6 +1308,7 @@ async function viewTeam() {
     $$('fieldset[data-p]', f).forEach((fs) => {
       const r = m?.projects?.[fs.dataset.p] || {};
       fs.querySelector('[data-r=media]').checked = !!r.media;
+      fs.querySelector('[data-r=approver]').checked = r.studio === 'executive';
       const lead = fs.querySelector('[data-r=lead]');
       if (lead) lead.checked = !!r.lead;
       $$('[data-rt]', fs).forEach((c) => (c.checked = (r.reports || []).includes(c.dataset.rt)));
@@ -1295,7 +1325,8 @@ async function viewTeam() {
       const media = fs.querySelector('[data-r=media]').checked;
       const lead = !!fs.querySelector('[data-r=lead]')?.checked;
       const reports = $$('[data-rt]', fs).filter((c) => c.checked).map((c) => c.dataset.rt);
-      if (media || lead) projects[fs.dataset.p] = { media, lead, reports };
+      const approver = fs.querySelector('[data-r=approver]').checked;
+      if (media || lead || approver) projects[fs.dataset.p] = { media, lead, reports, ...(approver ? { studio: 'executive' } : {}) };
     });
     const btn = $('#tsave');
     btn.disabled = true;

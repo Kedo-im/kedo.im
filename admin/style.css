@@ -150,3 +150,47 @@ ul.notes { margin: 8px 0 14px; padding-left: 18px; color: var(--soft); font-size
 body.wide main { max-width: none; padding: 0; }
 .studio-tip { margin: 10px 16px; padding: 8px 14px; }
 iframe.studio { display: block; width: 100%; height: calc(100vh - 112px); border: 0; border-top: 1px solid var(--panel2); background: #fff; }
+
+/* marketing studio */
+body.wide-ms main { max-width: 1440px; }
+.ms-tabs { display: flex; gap: 4px; overflow-x: auto; border-bottom: 1px solid var(--line); margin: 0 0 20px; scrollbar-width: none; }
+.ms-tabs a { padding: 10px 14px; color: var(--soft); text-decoration: none; white-space: nowrap; border-bottom: 2px solid transparent; font-size: 14px; }
+.ms-tabs a.on { color: var(--text); border-bottom-color: var(--accent); }
+.ms-tabs .n:not(:empty) { margin-left: 6px; font-family: var(--mono); font-size: 11px; background: var(--accent); color: #fff; border-radius: 99px; padding: 1px 7px; }
+.ms-approvals { display: grid; gap: 16px; }
+.ms-card { display: grid; grid-template-columns: minmax(0, 420px) minmax(0, 1fr); gap: 18px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px; }
+.ms-media { display: grid; gap: 8px; }
+.ms-media img, .ms-media video { width: 100%; border-radius: 10px; background: var(--bg); display: block; max-height: 70vh; object-fit: contain; }
+.ms-media.big figure { margin: 0 0 10px; }
+.ms-ph { aspect-ratio: 4 / 5; border: 1px dashed var(--line2); border-radius: 10px; display: flex; align-items: center; justify-content: center; color: var(--muted); font-family: var(--mono); font-size: 12px; }
+.ms-copy .meta { font-family: var(--mono); font-size: 12px; color: var(--muted); display: flex; gap: 8px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; }
+.ms-copy .txt { white-space: pre-wrap; word-break: break-word; color: var(--soft); font-size: 15px; margin: 8px 0; }
+.ms-copy .chips { display: flex; gap: 6px; flex-wrap: wrap; margin: 10px 0; }
+.ms-copy .acts { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+.ms-copy .acts .btn { padding: 12px 18px; font-size: 15px; }
+.ms-headline { font-size: 19px; font-weight: 600; margin: 6px 0; color: var(--text); }
+.ms-revise { margin-top: 10px; display: grid; gap: 8px; }
+.ms-revise textarea { min-height: 70px; }
+.ms-batch { position: sticky; top: 64px; z-index: 5; display: flex; justify-content: space-between; align-items: center; gap: 12px; background: var(--panel2); border: 1px solid var(--accent); border-radius: 12px; padding: 10px 14px; margin-bottom: 14px; }
+.check.sm { padding: 4px 6px; }
+.ms-row { display: grid; grid-template-columns: 90px minmax(0, 1fr) auto auto; gap: 12px; align-items: center; padding: 10px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; color: inherit; text-decoration: none; }
+.ms-row:hover { border-color: var(--accent); }
+.ms-row .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ms-board { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(220px, 1fr); gap: 12px; overflow-x: auto; padding-bottom: 12px; }
+.ms-board section { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 10px; min-height: 120px; }
+.ms-board h4 { margin: 2px 4px 10px; font-size: 13px; font-weight: 600; }
+.ms-tile { display: grid; gap: 4px; background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 10px; margin-bottom: 8px; color: inherit; text-decoration: none; }
+.ms-tile:hover { border-color: var(--accent); }
+.ms-tile b { font-weight: 500; font-size: 14px; }
+.ms-gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; }
+.ms-gallery figure { margin: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
+.ms-gallery img, .ms-gallery video { width: 100%; aspect-ratio: 1; object-fit: cover; display: block; background: var(--bg); }
+.ms-gallery figcaption { display: grid; gap: 4px; padding: 10px 12px; font-size: 13px; }
+.ms-item { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 18px; align-items: start; margin-top: 16px; }
+.ms-form-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 0 14px; }
+details.section > summary { cursor: pointer; }
+@media (max-width: 900px) {
+  .ms-card, .ms-item { grid-template-columns: 1fr; }
+  .ms-row { grid-template-columns: 74px minmax(0, 1fr) auto; }
+  .ms-row > :last-child { display: none; }
+}
