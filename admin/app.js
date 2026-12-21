@@ -1,6 +1,6 @@
 import { initializeApp } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-app.js';
 import {
-  getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail,
+  getAuth, onAuthStateChanged, signInWithEmailAndPassword, signOut, sendPasswordResetEmail, setPersistence, inMemoryPersistence,
 } from 'https://www.gstatic.com/firebasejs/13.4.0/firebase-auth.js';
 import {
   getFirestore, doc, getDoc, getDocs, setDoc, addDoc, updateDoc, deleteDoc, collection, query, orderBy, limit,
@@ -137,6 +137,11 @@ function crumbs(items) {
 }
 const projects = {};
 async function project(pid) {
+  if (me?.seat) {
+    const x = me.seat.brands.find((y) => y.id === pid);
+    if (!x) throw new Error('Project not found');
+    return { id: pid, name: x.name, studio: true };
+  }
   if (!projects[pid]) {
     const s = await getDoc(doc(db, 'projects', pid));
     if (!s.exists()) throw new Error('Project not found');
@@ -171,7 +176,7 @@ function uploadMedia(pid, file) {
 }
 const MS = initStudio({
   $, $$, esc, view, toast, errMsg, fmt, crumbs, project, call, isAdmin: () => isAdmin(), onCleanup: (f) => cleanup.push(f),
-  PLATFORMS, PKEYS, uploadMedia,
+  PLATFORMS, PKEYS, uploadMedia, seat: () => me?.seat || null,
 });
 
 // ---------------------------------------------------------------- router
@@ -205,6 +210,11 @@ const canMedia = (pid) => isAdmin() || me?.projects?.[pid]?.media === true;
 const isLead = () => isAdmin() || me?.projects?.[REPORT_PROJECT]?.lead === true;
 /** May [me] open [path]? (The rules and functions check again; this only keeps the screens honest.) */
 function allowed(path) {
+  if (me?.seat) {
+    // An agent sign-in (seat) sees only its brands' Marketing Studio.
+    const s = path.match(/^\/p\/([\w-]+)\/ms(?:\/c\/[\w-]+)?$/);
+    return !!s && me.seat.brands.some((x) => x.id === s[1]);
+  }
   if (/^\/(settings|team)$/.test(path)) return isAdmin();
   const m = path.match(/^\/p\/([\w-]+)(?:\/([\w-]+))?/);
   if (!m) return true;
@@ -223,7 +233,9 @@ async function route() {
   const [path, qs] = location.hash.replace(/^#/, '').split('?');
   const q = new URLSearchParams(qs || '');
   if (!allowed(path)) {
-    location.hash = '#/';
+    const home = me.seat ? `#/p/${me.seat.brands[0]?.id}/ms` : '#/';
+    if (location.hash !== home) location.hash = home;
+    else view.innerHTML = '<div class="banner bad">Nothing to open here.</div>';
     return;
   }
   for (const [re, fn] of routes) {
@@ -257,12 +269,24 @@ onAuthStateChanged(auth, async (user) => {
     const m = member?.exists() && member.get('active') !== false ? member.data() : null;
     if (admin?.exists()) me = { admin: true, name: admin.get('name') || '', projects: {} };
     else if (m && Object.keys(m.projects || {}).length) me = { admin: false, name: m.name || '', projects: m.projects };
+    else {
+      // An AI agent's browser sign-in? Its session is kept in memory only (gone when the tab closes).
+      try {
+        const seat = await call('studio', { action: 'seat.me' });
+        if (seat?.seat && seat.brands?.length) {
+          await setPersistence(auth, inMemoryPersistence).catch(() => {});
+          me = { admin: false, seat, name: seat.name, projects: {} };
+        }
+      } catch (e) {
+        if (/sign in again|switched off/i.test(e.message || '')) toast(e.message, true);
+      }
+    }
     if (!me) {
       await signOut(auth);
       toast('This account has no access yet. Ask an admin to add you to the team.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = () => signOut(auth);
     if (isAdmin()) await seed();
   } else {

@@ -4,6 +4,7 @@
 
 export function initStudio(h) {
   const { $, $$, esc, view, toast, errMsg, fmt, crumbs, project, call, isAdmin, onCleanup, PLATFORMS, PKEYS, uploadMedia } = h;
+  const seat = () => (h.seat ? h.seat() : null);
   const S = (pid, action, extra = {}) => call('studio', { brandId: pid, action, ...extra });
   const T = (pid, tool, args = {}) => S(pid, 'tool', { tool, args });
   const TZ = Intl.DateTimeFormat().resolvedOptions().timeZone;
@@ -43,6 +44,7 @@ export function initStudio(h) {
   const TABS = [['approvals', 'Approvals'], ['board', 'Board'], ['calendar', 'Calendar'], ['campaigns', 'Campaigns'], ['gallery', 'Gallery'], ['activity', 'Activity'], ['agents', 'Agents'], ['brand', 'Brand']];
 
   async function viewMS(pid, q) {
+    if (seat()) return viewSeat(pid, q);
     const p = await project(pid);
     const tab = q.get('tab') || 'approvals';
     crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Marketing Studio']]);
@@ -254,7 +256,7 @@ export function initStudio(h) {
   async function tabAgents(el, { pid }) {
     const { agents, gateway } = await S(pid, 'agents.list');
     const admin = isAdmin();
-    el.innerHTML = `<p class="lede small">Agents connect with their own API key. They never see Firebase or social media credentials, they can only do what their role allows, and no agent can approve content.</p>
+    el.innerHTML = `<p class="lede small">Agents connect with their own API key, or (when their tool can't hold a key, like GPT Dot in ChatGPT) with a browser sign-in. They never see Firebase or social media credentials, they can only do what their role allows, and no agent can approve content.</p>
       <div id="newKey"></div>
       <div class="grid">${agents.map((a) => {
         const b = a.brands[pid] || {};
@@ -262,19 +264,43 @@ export function initStudio(h) {
           <div class="chips">${(b.scopes || []).map((s) => `<span class="chip">${esc(s)}</span>`).join('')}</div>
           <h4 class="small" style="margin:14px 0 6px">Keys</h4>${a.keys.length ? a.keys.map((k) => `<div class="spread small"><span class="mono">${esc(k.prefix)}… ${esc(k.label || '')}</span>
             <span>${k.revoked ? '<span class="chip bad">revoked</span>' : `${k.lastUsedAt ? `used ${fmt(k.lastUsedAt)}` : 'never used'} ${admin ? `<button class="btn sm ghost danger" data-revoke="${esc(k.keyId)}">Revoke</button>` : ''}`}</span></div>`).join('') : '<p class="small muted">No keys.</p>'}
+          <h4 class="small" style="margin:14px 0 6px">Browser sign-in</h4>${(a.seats || []).length ? a.seats.map((st) => `<div class="spread small"><span class="mono">${esc(st.email)}</span>
+            <span>${st.revoked ? '<span class="chip bad">off</span>' : `${st.lastUsedAt ? `used ${fmt(st.lastUsedAt)}` : 'not used yet'} ${admin ? `<button class="btn sm ghost danger" data-unseat="${esc(st.uid)}">Switch off</button>` : ''}`}</span></div>`).join('') : '<p class="small muted">None.</p>'}
+          ${admin ? `<form class="row" data-seat="${esc(a.id)}" style="margin-top:8px"><input type="email" name="email" placeholder="Dedicated email for this agent" required style="flex:1"><button class="btn sm">Add sign-in</button></form>` : ''}
           ${admin ? `<div class="row" style="margin-top:12px"><button class="btn sm" data-key="${esc(a.id)}">New key</button><button class="btn sm ghost" data-active="${esc(a.id)}" data-on="${a.active === false ? '1' : ''}">${a.active === false ? 'Switch on' : 'Switch off'}</button></div>` : ''}</div>`;
       }).join('')}</div>
       <h2>How agents connect</h2><div class="section small">
         <p><b>MCP</b> (Claude, Claude Code and other MCP clients): <code>${esc(gateway)}/mcp</code>, header <code>Authorization: Bearer &lt;key&gt;</code>.</p>
         <p>Claude Code: <code>claude mcp add --transport http kedo ${esc(gateway)}/mcp --header "Authorization: Bearer &lt;key&gt;"</code></p>
         <p><b>Custom GPT</b> (Actions): import <code>${esc(gateway)}/v1/openapi.json?agent=gpt-dot&amp;brand=${esc(pid)}</code>, authentication "API key", type Bearer, paste the key.</p>
-        <p><b>REST</b>: <code>POST ${esc(gateway)}/v1/tools/&lt;tool&gt;</code> with a JSON body; <code>GET ${esc(gateway)}/v1/me</code> shows what a key can do.</p></div>`;
+        <p><b>REST</b>: <code>POST ${esc(gateway)}/v1/tools/&lt;tool&gt;</code> with a JSON body; <code>GET ${esc(gateway)}/v1/me</code> shows what a key can do.</p>
+        <p><b>Browser sign-in</b> (an agent working in a browser, e.g. ChatGPT agent mode, or its operator): add a dedicated email above. Kedo emails a link to set the password. Signed in at kedo.im/admin, it sees only that agent's workspace, its session is kept in memory (never saved in the browser) and ends after 12 hours. Use an address no person signs in with.</p></div>`;
     $$('[data-key]').forEach((b) => (b.onclick = () => busy(b, async () => {
       const r = await S(pid, 'agent.key.create', { agentId: b.dataset.key, label: new Date().toISOString().slice(0, 10) });
       $('#newKey').innerHTML = `<div class="banner ok"><b>New key for ${esc(b.dataset.key)}.</b> Copy it now: Kedo keeps only a fingerprint and can't show it again.
         <p><code id="kv">${esc(r.key)}</code> <button class="btn sm" id="kc">Copy</button></p></div>`;
       $('#kc').onclick = () => navigator.clipboard.writeText(r.key).then(() => toast('Copied.'));
     })));
+    $$('[data-seat]').forEach((f) => (f.onsubmit = (e) => {
+      e.preventDefault();
+      busy(f.querySelector('button'), async () => {
+        const r = await S(pid, 'seat.create', { agentId: f.dataset.seat, email: f.elements.namedItem('email').value.trim() });
+        toast(r.invited ? `Sign-in added. Kedo emailed ${r.email} a link to set the password.` : `Sign-in added, but the email failed: ${r.inviteError}. Use Forgot password? on the sign-in page.`, !r.invited);
+        viewMS(pid, new URLSearchParams('tab=agents'));
+      });
+    }));
+    $$('[data-unseat]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.confirm !== '1') {
+        b.dataset.confirm = '1';
+        b.textContent = 'Click again to switch off';
+        return;
+      }
+      busy(b, async () => {
+        await S(pid, 'seat.revoke', { uid: b.dataset.unseat });
+        toast('Sign-in switched off and signed out.');
+        viewMS(pid, new URLSearchParams('tab=agents'));
+      });
+    }));
     $$('[data-revoke]').forEach((b) => (b.onclick = () => {
       if (b.dataset.confirm !== '1') {
         b.dataset.confirm = '1';
@@ -323,11 +349,82 @@ export function initStudio(h) {
     }));
   }
 
+  // ------------------------------------------------------------- agent sign-in (seat): the agent's own workspace
+  // An AI agent working in the browser (e.g. GPT Dot in ChatGPT's agent mode, or its operator) with exactly the
+  // agent's tools. No API key: a dedicated Kedo sign-in whose session lives in memory only.
+
+  const SEAT_TABS = [['work', 'My work'], ['brand', 'Brand context'], ['library', 'Library'], ['inbox', 'Inbox']];
+
+  async function viewSeat(pid, q) {
+    const p = await project(pid);
+    const tab = q.get('tab') || 'work';
+    crumbs([[p.name], ['Marketing Studio']]);
+    document.body.classList.add('wide-ms');
+    onCleanup(() => document.body.classList.remove('wide-ms'));
+    const me = await S(pid, 'me');
+    view.innerHTML = `<div class="spread"><div><h1>${esc(me.name)} · ${esc(me.title || 'Agent')}</h1>
+        <p class="lede">Your assignments for ${esc(p.name)}. Read the brand context first, upload your files, then submit for review. Only the Executive Director approves.</p></div>
+      <button class="btn ghost" id="msRefresh">Refresh</button></div>
+      <nav class="ms-tabs">${SEAT_TABS.map(([k, l]) => `<a href="#/p/${pid}/ms?tab=${k}" class="${k === tab ? 'on' : ''}">${l}<span class="n" data-n="${k}"></span></a>`).join('')}</nav>
+      <div id="msBody"><p class="muted">Loading…</p></div>`;
+    $('#msRefresh').onclick = () => viewSeat(pid, q);
+    const body = $('#msBody');
+    const fn = { work: seatWork, brand: seatBrand, library: seatLibrary, inbox: seatInbox }[tab] || seatWork;
+    await fn(body, pid, me);
+  }
+
+  async function seatWork(el, pid) {
+    const { items } = await T(pid, 'list_assignments', { mine: true, limit: 200 });
+    const todo = items.filter((x) => ['ASSIGNED', 'IN_PRODUCTION', 'REVISION_REQUESTED', 'BLOCKED', 'PLANNED'].includes(x.stage));
+    const review = items.filter((x) => x.stage === 'SUBMITTED');
+    const done = items.filter((x) => !todo.includes(x) && !review.includes(x));
+    if (todo.length) $('[data-n=work]').textContent = todo.length;
+    const list = (arr, empty, right) => (arr.length ? `<div class="list">${arr.map((x) => row(pid, x, right(x))).join('')}</div>` : `<p class="muted small">${empty}</p>`);
+    el.innerHTML = `<h2>To do</h2>${list(todo, 'Nothing assigned to you right now.', (x) => (x.dueAt ? `due ${fmt(x.dueAt)}` : x.priority))}
+      <h2>Waiting for review</h2>${list(review, 'Nothing waiting.', (x) => `v${x.revision}`)}
+      <h2>Done</h2>${list(done.slice(0, 40), 'Nothing yet.', (x) => x.stageLabel || '')}`;
+  }
+
+  async function seatBrand(el, pid) {
+    const c = await T(pid, 'get_creative_context', {});
+    const g = c.guidelines?.data || c.guidelines || {};
+    const refs = c.references || [];
+    el.innerHTML = `<p class="lede small">Guidelines v${esc(c.guidelinesVersion || '?')}. Kedo always serves the current version: work from this, not from older copies.</p>
+      <h2>Characters</h2><div class="grid">${(c.characters || []).map((ch) => `<div class="card"><div class="eyebrow">Character${ch.guest ? ' · guest' : ''}</div><h3>${esc(ch.name || ch.id)}</h3><p class="small">${esc(ch.status || '')}${ch.per20 ? ` · up to ${ch.per20} in 20 posts` : ''}</p><p class="small muted">${esc(ch.summary || ch.statusNote || '')}</p></div>`).join('') || '<p class="muted small">None.</p>'}</div>
+      <h2>Reference images</h2><div class="ms-gallery">${refs.map((r) => `<figure>${media({ url: r.url, contentType: r.current?.contentType, title: r.title, assetId: r.id })}<figcaption class="small">${esc(r.title || r.id)}${r.character ? ` · ${esc(r.character)}` : ''}${r.approvedUsage ? `<br><span class="muted">${esc(r.approvedUsage)}</span>` : ''}</figcaption></figure>`).join('') || '<p class="muted small">None.</p>'}</div>
+      ${c.urlError ? `<div class="banner bad">${esc(c.urlError)}</div>` : ''}
+      <h2>Recent posts</h2><div class="list">${(c.contactSheet || []).map((x) => `<div class="ms-row"><span class="mono small">${esc(x.id)}</span><span class="t">${esc(x.headline || '')}</span><span class="muted small">${esc(x.category || '')}</span></div>`).join('') || '<p class="muted small">None yet.</p>'}</div>
+      <h2>Guidelines</h2><pre class="code" style="white-space:pre-wrap;max-height:620px;overflow:auto">${esc(JSON.stringify(g, null, 2))}</pre>`;
+  }
+
+  async function seatLibrary(el, pid) {
+    const { assets } = await T(pid, 'list_assets', { limit: 120 });
+    el.innerHTML = assets.length ? `<div class="ms-gallery">${assets.map((a) => `<figure>${media(a)}<figcaption class="small"><span class="mono">${esc(a.assetId)} v${esc(a.version)}</span> · ${esc(a.kind)}${a.contentId ? ` · <a href="#/p/${pid}/ms/c/${esc(a.contentId)}">${esc(a.contentId)}</a>` : ''}</figcaption></figure>`).join('')}</div>` : '<div class="empty">No files yet.</div>';
+  }
+
+  async function seatInbox(el, pid) {
+    const { notifications } = await T(pid, 'get_notifications', { limit: 50, markRead: true });
+    el.innerHTML = notifications?.length ? `<div class="list">${notifications.map((n) => `<div class="ms-row">${n.contentId ? `<a class="mono small" href="#/p/${pid}/ms/c/${esc(n.contentId)}">${esc(n.contentId)}</a>` : '<span></span>'}<span class="t wrap"><b>${esc(n.title || n.type)}</b>${n.text ? `<br><span class="small muted" style="white-space:pre-wrap">${esc(n.text)}</span>` : ''}</span><span class="muted small">${fmt(n.at || n.createdAt)}</span></div>`).join('')}</div>` : '<div class="empty">No notifications.</div>';
+  }
+
+  /** Upload [file] to item [contentId]: straight to storage for a seat, through the media folder for people. */
+  async function uploadToItem(pid, file, contentId, extra = {}) {
+    const kind = file.type.startsWith('video') ? 'video' : 'creative';
+    if (seat()) {
+      const st = await S(pid, 'upload.start', { name: file.name, size: file.size, contentType: file.type });
+      const res = await fetch(st.uploadUrl, { method: 'PUT', headers: { 'Content-Type': file.type }, body: file });
+      if (!res.ok) throw new Error(`Upload failed (${res.status}).`);
+      return S(pid, 'upload.finish', { path: st.path, args: { contentId, kind, ...extra } });
+    }
+    const path = await uploadMedia(pid, file);
+    return S(pid, 'importMedia', { args: { path, contentId, kind, ...extra } });
+  }
+
   // ------------------------------------------------------------- one item
 
   async function viewItem(pid, id) {
     const p = await project(pid);
-    crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Marketing Studio', `#/p/${pid}/ms`], [id]]);
+    crumbs(seat() ? [[p.name], ['Marketing Studio', `#/p/${pid}/ms`], [id]] : [['Projects', '#/'], [p.name, `#/p/${pid}`], ['Marketing Studio', `#/p/${pid}/ms`], [id]]);
     view.innerHTML = '<p class="muted">Loading…</p>';
     const [me, r, status, act] = await Promise.all([S(pid, 'me'), T(pid, 'get_assignment', { contentId: id }), T(pid, 'get_publishing_status', { contentId: id }).catch(() => null), T(pid, 'get_activity', { contentId: id, limit: 100 }).catch(() => ({ activity: [] }))]);
     const x = r.item;
@@ -353,7 +450,7 @@ export function initStudio(h) {
               ${x.cast ? `<span class="chip">cast: ${esc(x.cast.people || 'none')}${x.cast.characters?.length ? ` + ${esc(x.cast.characters.join(', '))}` : ''}</span>` : ''}</div>
             ${x.compliance?.length ? `<h4 class="small" style="margin:12px 0 6px">Brand checks (last submission)</h4><div class="chips">${x.compliance.map(sevChip).join('')}</div>` : ''}
           </div>
-          <div class="section" id="actions"><h3>Actions</h3>${actionsHtml(x, me, can, working, lastApproval)}</div>
+          <div class="section" id="actions"><h3>Actions</h3>${actionsHtml(x, me, can, working, lastApproval, pid)}</div>
           ${editable && (can('update_assignment')) ? editForms(x, me) : ''}
           <div class="section"><h3>Comments</h3>${r.comments.map((c) => `<p class="small"><b>${esc(c.byName || who(c.by))}</b> <span class="muted">${fmt(c.at)}</span><br>${esc(c.body)}</p>`).join('') || '<p class="muted small">None yet.</p>'}
             ${can('add_comment') ? '<div class="row"><input type="text" id="cm" placeholder="Comment; @muse or @executive to notify" style="flex:1"><button class="btn" id="cmSend">Send</button></div>' : ''}</div>
@@ -373,14 +470,16 @@ export function initStudio(h) {
     bindItem(pid, x, reload);
   }
 
-  function actionsHtml(x, me, can, working, lastApproval) {
+  function actionsHtml(x, me, can, working, lastApproval, pid) {
     const a = [];
     if (x.stage === 'SUBMITTED') {
       if (can('approve_content')) a.push(`<button class="btn primary" data-approve="${esc(x.id)}" data-v="${esc(x.currentVersionId)}">Approve ${esc(x.currentVersionId)}</button>`);
-      a.push(`<button class="btn" data-revise="${esc(x.id)}">Request changes</button>`);
+      if (can('request_revision')) a.push(`<button class="btn" data-revise="${esc(x.id)}">Request changes</button>`);
     }
     if (['APPROVED', 'SCHEDULED'].includes(x.stage) && can('request_revision')) a.push(`<button class="btn" data-revise="${esc(x.id)}">Request changes</button>`);
     if (working && can('submit_creative')) a.push('<button class="btn primary" id="submit">Submit for review</button>');
+    if (seat() && can('get_creative_context')) a.push(`<a class="btn ghost" href="#/p/${esc(pid)}/ms?tab=brand">Brand context</a>`);
+    if (x.stage !== 'BLOCKED' && working && can('request_clarification')) a.push('<button class="btn ghost" id="askQ">Ask a question</button>');
     if (x.stage === 'APPROVED' && can('schedule_post')) {
       const v = x.scheduledFor ? new Date(x.scheduledFor - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 16) : '';
       a.push(`<span class="row"><input type="datetime-local" id="when" value="${v}"><button class="btn primary" id="schedule">Schedule</button></span>`);
@@ -390,7 +489,8 @@ export function initStudio(h) {
     if (!['ARCHIVED', 'SCHEDULED'].includes(x.stage) && can('archive_content')) a.push('<button class="btn ghost danger" id="archive">Archive</button>');
     const revBox = `<div class="ms-revise" data-rev-box="${esc(x.id)}" hidden><textarea placeholder="What should change?"></textarea><button class="btn sm" data-send-rev="${esc(x.id)}">Send back</button></div>`;
     return `${lastApproval && x.stage !== 'SUBMITTED' ? `<p class="small muted">Approved ${esc(lastApproval.versionId)} by ${esc(lastApproval.byName || '')} ${fmt(lastApproval.at)}. Any change to copy, files, platforms or casting needs a new approval.</p>` : ''}
-      <div class="row">${a.join('') || '<span class="muted small">Nothing to do here at this stage.</span>'}</div>${revBox}`;
+      <div class="row">${a.join('') || '<span class="muted small">Nothing to do here at this stage.</span>'}</div>${revBox}
+      <div class="ms-revise" id="qBox" hidden><textarea placeholder="Your question (the item is marked Blocked until someone answers)"></textarea><button class="btn sm" id="qSend">Ask</button></div>`;
   }
 
   function editForms(x, me) {
@@ -406,13 +506,15 @@ export function initStudio(h) {
         <label class="f"><span>Hand to (agent id)</span><input type="text" name="to" placeholder="${esc(String(x.assignee || '').replace('agent:', ''))}"></label></div>
         <button class="btn">Save brief</button></form></details>`);
     }
-    if (has('content:update:creative')) {
+    if (has('content:update:creative') || has('content:update:creative:own')) {
       out.push(`<details class="section"><summary><b>Edit creative</b> <span class="small muted">(after approval this makes a new version for review)</span></summary><form id="ecreative" style="margin-top:12px">
         <label class="f"><span>Headline</span><input type="text" name="headline" value="${esc(x.headline || '')}"></label>
         <label class="f"><span>Caption</span><textarea name="caption" class="caption">${esc(x.caption || '')}</textarea></label>
         <div class="ms-form-grid"><label class="f"><span>CTA</span><input type="text" name="cta" value="${esc(x.cta || '')}"></label><label class="f"><span>Alt text</span><input type="text" name="altText" value="${esc(x.altText || '')}"></label></div>
         <div class="f"><span class="small muted">Platforms</span><div class="row">${PKEYS.map((k) => `<label class="check"><input type="checkbox" name="plat" value="${k}" ${(x.platforms || []).includes(k) ? 'checked' : ''}>${PLATFORMS[k].label}</label>`).join('')}</div></div>
+        <label class="f"><span>First reply (optional)</span><input type="text" name="firstReply" value="${esc(x.firstReply || '')}"></label>
         <div class="f"><span class="small muted">Add a file (image or video)</span><input type="file" id="upl" accept="image/*,video/*"></div>
+        <label class="f"><span>How the file was made (prompt or notes, kept with the file)</span><textarea name="prompt" style="min-height:60px"></textarea></label>
         <button class="btn">Save creative</button></form></details>`);
     }
     return out.join('');
@@ -452,6 +554,15 @@ export function initStudio(h) {
       toast('Unblocked.');
       reload();
     });
+    const ask = $('#askQ');
+    if (ask) ask.onclick = () => { const bx = $('#qBox'); bx.hidden = !bx.hidden; if (!bx.hidden) $('textarea', bx).focus(); };
+    on('#qSend', async () => {
+      const question = $('#qBox textarea').value.trim();
+      if (!question) throw new Error('Write the question.');
+      await T(pid, 'request_clarification', { contentId: x.id, question });
+      toast('Asked. The item is blocked until someone answers.');
+      reload();
+    });
     on('#cmSend', async () => {
       const body = $('#cm').value.trim();
       if (!body) return;
@@ -478,11 +589,10 @@ export function initStudio(h) {
         let rev = x.rev;
         if (file) {
           toast('Uploading…');
-          const path = await uploadMedia(pid, file);
-          const up = await S(pid, 'importMedia', { args: { path, contentId: x.id, kind: file.type.startsWith('video') ? 'video' : 'creative' } });
+          const up = await uploadToItem(pid, file, x.id, v('prompt') ? { prompt: v('prompt') } : {});
           rev = up.rev ?? rev;
         }
-        const fields = { headline: v('headline') || null, caption: v('caption'), cta: v('cta') || null, altText: v('altText') || null, platforms: $$('[name=plat]:checked', f).map((c) => c.value) };
+        const fields = { headline: v('headline') || null, caption: v('caption'), cta: v('cta') || null, altText: v('altText') || null, firstReply: v('firstReply') || null, platforms: $$('[name=plat]:checked', f).map((c) => c.value) };
         const r = await T(pid, 'update_assignment', { contentId: x.id, rev, fields });
         toast(r.approval === 'stale' ? (r.resubmitted ? 'Changed after approval: sent back for review.' : `Saved, but not resubmitted: ${r.resubmitError}`) : 'Saved.', r.approval === 'stale' && !r.resubmitted);
         reload();

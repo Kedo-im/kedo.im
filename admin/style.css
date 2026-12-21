@@ -194,3 +194,4 @@ details.section > summary { cursor: pointer; }
   .ms-row { grid-template-columns: 74px minmax(0, 1fr) auto; }
   .ms-row > :last-child { display: none; }
 }
+.ms-row .t.wrap { white-space: normal; }
