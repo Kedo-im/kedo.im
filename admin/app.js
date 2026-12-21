@@ -209,12 +209,115 @@ const push = {
     await sub.unsubscribe().catch(() => {});
   },
   badge(n) {
+    waitingN = Math.max(0, Number(n) || 0);
+    drawTabbar();
     try {
-      if (n > 0) navigator.setAppBadge?.(n);
+      if (waitingN > 0) navigator.setAppBadge?.(waitingN);
       else navigator.clearAppBadge?.();
     } catch {}
   },
 };
+
+// ---------------------------------------------------------------- phone navigation
+// A bottom tab bar and a "More" sheet; CSS shows them on narrow screens only (desktop keeps the header).
+let waitingN = 0;
+let studioBrands = []; // [{ id, name }] Marketing Studio brands this person works in
+const tabbar = Object.assign(document.createElement('nav'), { className: 'tabbar', hidden: true });
+const sheet = Object.assign(document.createElement('div'), { className: 'sheet', hidden: true });
+document.body.append(tabbar, sheet);
+const svg = (d) => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
+const ICON = {
+  home: svg('<path d="M3 10.5 12 3l9 7.5"/><path d="M5 9.5V21h14V9.5"/>'),
+  check: svg('<rect x="3" y="3" width="18" height="18" rx="4"/><path d="m8 12.5 3 3 5-6"/>'),
+  board: svg('<rect x="3" y="4" width="5" height="16" rx="1.5"/><rect x="10" y="4" width="5" height="11" rx="1.5"/><rect x="17" y="4" width="4" height="7" rx="1.5"/>'),
+  more: svg('<circle cx="5" cy="12" r="1.3"/><circle cx="12" cy="12" r="1.3"/><circle cx="19" cy="12" r="1.3"/>'),
+  book: svg('<path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2z"/><path d="M4 19V5"/>'),
+  image: svg('<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="2"/><path d="m21 17-5-5-9 8"/>'),
+  bell: svg('<path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/>'),
+};
+const studioHome = () => {
+  const last = localStorage.getItem('kedo.studio');
+  return studioBrands.find((b) => b.id === last)?.id || studioBrands[0]?.id || null;
+};
+function drawTabbar() {
+  if (!me) {
+    tabbar.hidden = true;
+    return;
+  }
+  const [path, qs] = location.hash.replace(/^#/, '').split('?');
+  const tab = new URLSearchParams(qs || '').get('tab');
+  let items;
+  let on;
+  if (me.seat) {
+    const b = me.seat.brands[0]?.id;
+    items = [['work', `#/p/${b}/ms?tab=work`, 'My work', ICON.board], ['brand', `#/p/${b}/ms?tab=brand`, 'Brand', ICON.book], ['library', `#/p/${b}/ms?tab=library`, 'Library', ICON.image], ['inbox', `#/p/${b}/ms?tab=inbox`, 'Inbox', ICON.bell]];
+    on = /\/ms\/c\//.test(path) ? 'work' : tab || 'work';
+  } else {
+    items = [['home', '#/', 'Home', ICON.home]];
+    if (anyApprover()) items.push(['approvals', '#/approvals', 'Approvals', ICON.check]);
+    const sh = studioHome();
+    if (sh) items.push(['studio', `#/p/${sh}/ms?tab=board`, 'Studio', ICON.board]);
+    on = path === '/approvals' || (/\/ms$/.test(path) && (!tab || tab === 'approvals')) ? 'approvals' : /\/ms(\/|$)/.test(path) ? 'studio' : !path || path === '/' ? 'home' : '';
+  }
+  tabbar.innerHTML = `${items.map(([k, href, label, icon]) => `<a href="${href}" class="${k === on ? 'on' : ''}">${icon}<span>${label}</span>${k === 'approvals' && waitingN ? `<b>${waitingN > 99 ? '99+' : waitingN}</b>` : ''}</a>`).join('')}
+    <button type="button" data-more>${ICON.more}<span>More</span></button>`;
+  tabbar.hidden = false;
+  tabbar.querySelector('[data-more]').onclick = openSheet;
+}
+function closeSheet() {
+  sheet.hidden = true;
+  document.body.classList.remove('sheet-open');
+}
+function openSheet() {
+  const email = auth.currentUser?.email || '';
+  sheet.innerHTML = `<div class="sheet-bg" data-close></div>
+    <div class="sheet-panel" role="dialog" aria-label="Menu">
+      <div class="sheet-who"><b>${esc(me.name || email)}</b><span class="muted small">${esc(email)}${me.seat ? ' · agent sign-in' : ''}</span></div>
+      ${!me.seat && anyApprover() ? '<div id="sheetPush"></div>' : ''}
+      <div class="sheet-links">
+        ${me.seat ? '' : '<a href="#/">Projects</a>'}
+        ${!me.seat && anyApprover() ? '<a href="#/approvals">Approvals</a>' : ''}
+        ${studioBrands.map((b) => `<a href="#/p/${esc(b.id)}/ms">${esc(b.name)}: Marketing Studio</a>`).join('')}
+        ${isAdmin() ? '<a href="#/team">Team</a><a href="#/settings">Settings</a>' : ''}
+        <button type="button" class="danger" data-signout>Sign out</button>
+      </div>
+      <button type="button" class="btn ghost" data-close style="width:100%;justify-content:center">Close</button>
+    </div>`;
+  sheet.hidden = false;
+  document.body.classList.add('sheet-open');
+  sheet.querySelectorAll('[data-close], .sheet-links a').forEach((x) => x.addEventListener('click', closeSheet));
+  sheet.querySelector('[data-signout]').onclick = () => {
+    closeSheet();
+    signOutNow();
+  };
+  notifyPanel(sheet.querySelector('#sheetPush'));
+}
+async function signOutNow() {
+  // This device stops getting this person's notifications when they sign out.
+  if (!me?.seat) await push.disable().catch(() => {});
+  signOut(auth);
+}
+/** Which Marketing Studio brands this person works in (for the tab bar and the menu). */
+async function loadStudioBrands() {
+  if (me?.seat) {
+    studioBrands = me.seat.brands.map((b) => ({ id: b.id, name: b.name }));
+    return;
+  }
+  let docs;
+  if (isAdmin()) docs = (await getDocs(collection(db, 'projects'))).docs;
+  else docs = (await Promise.all(Object.keys(me.projects).map((id) => getDoc(doc(db, 'projects', id)).catch(() => null)))).filter((d) => d?.exists());
+  studioBrands = docs.filter((d) => d.get('studio')).sort((a, b) => (a.get('order') || 0) - (b.get('order') || 0)).map((d) => ({ id: d.id, name: d.get('name') || d.id }));
+}
+async function refreshWaiting() {
+  if (!me || me.seat) return;
+  const mine = studioBrands.filter((b) => isApprover(b.id));
+  if (!mine.length) return;
+  const counts = await waitingCounts(mine);
+  push.badge(counts.reduce((a, c) => a + c.n, 0));
+}
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') refreshWaiting().catch(() => {});
+});
 
 /** The "notifications on this device" panel, drawn into [el]. */
 async function notifyPanel(el) {
@@ -274,7 +377,10 @@ const routes = [
   [/^\/p\/([\w-]+)$/, viewProject],
   [/^\/p\/([\w-]+)\/templates$/, viewTemplates],
   [/^\/p\/([\w-]+)\/studio$/, viewStudio],
-  [/^\/p\/([\w-]+)\/ms$/, (pid, q) => MS.viewMS(pid, q)],
+  [/^\/p\/([\w-]+)\/ms$/, (pid, q) => {
+    localStorage.setItem('kedo.studio', pid);
+    return MS.viewMS(pid, q);
+  }],
   [/^\/p\/([\w-]+)\/ms\/c\/([\w-]+)$/, (pid, id) => MS.viewItem(pid, id)],
   [/^\/p\/([\w-]+)\/templates\/([\w-]+)\/edit$/, viewTemplateEdit],
   [/^\/p\/([\w-]+)\/compose\/([\w-]+)$/, (pid, tid, q) => viewCompose(pid, { tid }, q)],
@@ -314,6 +420,7 @@ function allowed(path) {
 }
 
 async function route() {
+  drawTabbar();
   cleanup.forEach((f) => f());
   cleanup = [];
   document.body.classList.remove('wide');
@@ -375,14 +482,14 @@ onAuthStateChanged(auth, async (user) => {
       return;
     }
     $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
-    $('#out').onclick = async () => {
-      // This device stops getting this person's notifications when they sign out.
-      if (!me?.seat) await push.disable().catch(() => {});
-      signOut(auth);
-    };
+    $('#out').onclick = signOutNow;
+    await loadStudioBrands().catch(() => {});
+    refreshWaiting().catch(() => {});
     if (isAdmin()) await seed();
   } else {
     $('#who').innerHTML = '';
+    studioBrands = [];
+    closeSheet();
   }
   route();
 });
@@ -1553,7 +1660,7 @@ async function viewSettings() {
     <h1>Platform developer apps</h1>
     <p class="lede">Each platform requires a developer app before Kedo can post for you. Set each one up once; every project uses it.</p>
     <div class="banner info">Redirect URI to register with every platform:<br><code id="ru">${esc(st.redirectUri)}</code> <button class="btn sm ghost" id="cp">Copy</button></div>
-    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(340px,1fr))">${Object.entries(APPS)
+    <div class="grid" style="grid-template-columns:repeat(auto-fill,minmax(min(340px,100%),1fr))">${Object.entries(APPS)
       .map(([k, a]) => {
         const s = st.apps[k] || {};
         return `<form class="card" data-app="${k}">
