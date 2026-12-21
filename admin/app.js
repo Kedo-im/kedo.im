@@ -174,9 +174,95 @@ function uploadMedia(pid, file) {
     uploadBytesResumable(sref(storage, path), file, { contentType: file.type }).on('state_changed', null, reject, () => resolve(path));
   });
 }
+// ---------------------------------------------------------------- phone app + notifications
+// The admin installs as an app (manifest + sw.js). Notifications use standard Web Push; on iPhone
+// they work once Kedo is added to the home screen and opened from there.
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('sw.js').catch((e) => console.warn('service worker', e));
+  navigator.serviceWorker.addEventListener('message', (e) => { if (e.data?.open) location.href = e.data.open; });
+}
+const isApprover = (pid) => isAdmin() || me?.projects?.[pid]?.studio === 'executive';
+const anyApprover = () => isAdmin() || Object.values(me?.projects || {}).some((r) => r?.studio === 'executive');
+const push = {
+  supported: () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window,
+  standalone: () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true,
+  ios: () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1),
+  async current() {
+    if (!push.supported()) return null;
+    const reg = await navigator.serviceWorker.ready;
+    return reg.pushManager.getSubscription();
+  },
+  async enable() {
+    const perm = await Notification.requestPermission();
+    if (perm !== 'granted') throw new Error('Notifications were not allowed. You can allow them in this browser\'s settings for kedo.im.');
+    const { publicKey } = await call('studio', { action: 'push.key' });
+    const reg = await navigator.serviceWorker.ready;
+    const key = Uint8Array.from(atob(publicKey.replace(/-/g, '+').replace(/_/g, '/').padEnd(Math.ceil(publicKey.length / 4) * 4, '=')), (c) => c.charCodeAt(0));
+    const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: key }));
+    await call('studio', { action: 'push.subscribe', subscription: sub.toJSON(), ua: navigator.userAgent });
+    return call('studio', { action: 'push.test' });
+  },
+  async disable() {
+    const sub = await push.current();
+    if (!sub) return;
+    await call('studio', { action: 'push.unsubscribe', endpoint: sub.endpoint }).catch(() => {});
+    await sub.unsubscribe().catch(() => {});
+  },
+  badge(n) {
+    try {
+      if (n > 0) navigator.setAppBadge?.(n);
+      else navigator.clearAppBadge?.();
+    } catch {}
+  },
+};
+
+/** The "notifications on this device" panel, drawn into [el]. */
+async function notifyPanel(el) {
+  if (!el) return;
+  const draw = (html) => (el.innerHTML = `<div class="banner info ms-push">${html}</div>`);
+  if (!push.supported()) {
+    if (push.ios() && !push.standalone()) {
+      return draw('<b>Get approval alerts on your iPhone:</b> in Safari tap <b>Share</b> → <b>Add to Home Screen</b>, open Kedo from the home screen, sign in once, then turn notifications on here.');
+    }
+    return draw('This browser can\'t show notifications. Kedo still emails you when something needs your approval.');
+  }
+  if (Notification.permission === 'denied') return draw('Notifications are blocked for kedo.im in this browser\'s settings. Allow them there, then come back.');
+  const sub = await push.current().catch(() => null);
+  if (sub) {
+    draw('<span>Notifications are on for this device.</span> <button class="btn sm ghost" data-ptest>Send a test</button> <button class="btn sm ghost" data-poff>Turn off</button>');
+  } else {
+    draw('<span><b>Get a notification on this device</b> when something needs your approval, a question comes in or a post fails.</span> <button class="btn sm primary" data-pon>Turn on notifications</button>');
+  }
+  const b = (sel, fn) => {
+    const x = el.querySelector(sel);
+    if (!x) return;
+    x.onclick = async () => {
+      x.disabled = true;
+      try {
+        await fn();
+      } catch (e) {
+        toast(errMsg(e), true);
+      }
+      notifyPanel(el);
+    };
+  };
+  b('[data-pon]', async () => {
+    const r = await push.enable();
+    toast(r.sent ? 'Notifications are on. A test is on its way.' : 'Notifications are on.');
+  });
+  b('[data-ptest]', async () => {
+    const r = await call('studio', { action: 'push.test' });
+    toast(r.sent ? 'Test sent.' : 'No device got it; turn notifications off and on again.', !r.sent);
+  });
+  b('[data-poff]', async () => {
+    await push.disable();
+    toast('Notifications are off for this device.');
+  });
+}
+
 const MS = initStudio({
   $, $$, esc, view, toast, errMsg, fmt, crumbs, project, call, isAdmin: () => isAdmin(), onCleanup: (f) => cleanup.push(f),
-  PLATFORMS, PKEYS, uploadMedia, seat: () => me?.seat || null,
+  PLATFORMS, PKEYS, uploadMedia, seat: () => me?.seat || null, notifyPanel, badge: push.badge, isApprover,
 });
 
 // ---------------------------------------------------------------- router
@@ -199,6 +285,7 @@ const routes = [
   [/^\/p\/(alke-network)\/network$/, viewNetwork],
   [/^\/p\/(alke-network)\/reports$/, viewReports],
   [/^\/team$/, viewTeam],
+  [/^\/approvals$/, viewApprovals],
 ];
 // Who is signed in: admins (admins/{uid}) see everything; team members
 // (members/{uid}) see their projects, and in each only what their roles allow.
@@ -216,6 +303,7 @@ function allowed(path) {
     return !!s && me.seat.brands.some((x) => x.id === s[1]);
   }
   if (/^\/(settings|team)$/.test(path)) return isAdmin();
+  if (path === '/approvals') return true;
   const m = path.match(/^\/p\/([\w-]+)(?:\/([\w-]+))?/);
   if (!m) return true;
   const [, pid, sub] = m;
@@ -287,7 +375,11 @@ onAuthStateChanged(auth, async (user) => {
       return;
     }
     $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
-    $('#out').onclick = () => signOut(auth);
+    $('#out').onclick = async () => {
+      // This device stops getting this person's notifications when they sign out.
+      if (!me?.seat) await push.disable().catch(() => {});
+      signOut(auth);
+    };
     if (isAdmin()) await seed();
   } else {
     $('#who').innerHTML = '';
@@ -320,7 +412,7 @@ function viewLogin() {
     <p class="lede">Kedo: the team's place for the projects Kedo runs.</p>
     <label class="f"><span>Email</span><input type="email" name="email" autocomplete="username" required></label>
     <label class="f"><span>Password</span><input type="password" name="password" autocomplete="current-password" required></label>
-    <p class="small muted">New to the team? Use <b>Forgot password?</b> with your email to set your password.</p>
+    <p class="small muted">New to the team? Use <b>Forgot password?</b> with your email to set your password. You stay signed in on this device until you sign out.</p>
     <p class="err" id="err"></p>
     <div class="spread"><button class="btn ghost sm" type="button" id="reset">Forgot password?</button><button class="btn primary">Sign in</button></div>
   </form>`;
@@ -359,6 +451,7 @@ async function viewProjects() {
     }
   }
   view.innerHTML = `
+    <div id="waiting"></div>
     <h1>Projects</h1>
     <p class="lede">The networks Kedo runs. Open one to see what you work on there.</p>
     <div class="grid">${docs
@@ -368,6 +461,49 @@ async function viewProjects() {
         return `<a class="card" href="#/p/${d.id}"><div class="eyebrow">Project</div><h3><span class="swatch" style="background:${esc(p.color || '#C46A3B')}"></span>${esc(p.name)}</h3><p class="mono small">${esc(p.url || '')}</p></a>`;
       })
       .join('')}</div>`;
+  waitingBanner($('#waiting'), docs.filter((d) => d.get('studio') && isApprover(d.id)).map((d) => ({ id: d.id, name: d.get('name') })));
+}
+
+/** How many items wait for approval in each of [brands] ({ id, name }). */
+async function waitingCounts(brands) {
+  return Promise.all(brands.map(async (b) => {
+    try {
+      const r = await call('studio', { brandId: b.id, action: 'tool', tool: 'list_assignments', args: { stage: 'SUBMITTED', limit: 200 } });
+      return { ...b, n: (r.items || []).length };
+    } catch {
+      return { ...b, n: 0 };
+    }
+  }));
+}
+
+async function waitingBanner(el, brands) {
+  if (!el || !brands.length) return;
+  const counts = await waitingCounts(brands);
+  const total = counts.reduce((a, c) => a + c.n, 0);
+  push.badge(total);
+  if (!total) return;
+  el.innerHTML = `<a class="banner ok ms-waiting" href="${counts.filter((c) => c.n).length === 1 ? `#/p/${counts.find((c) => c.n).id}/ms?tab=approvals` : '#/approvals'}"><b>${total} waiting for your approval</b><span>${counts.filter((c) => c.n).map((c) => `${esc(c.name)}: ${c.n}`).join(' · ')}</span><span class="btn sm primary">Review</span></a>`;
+}
+
+/** #/approvals: the one place to approve, across brands (straight to the brand when there's one). */
+async function viewApprovals() {
+  crumbs([['Projects', '#/'], ['Approvals']]);
+  let brands;
+  if (isAdmin()) brands = (await getDocs(query(collection(db, 'projects'), orderBy('order')))).docs.filter((d) => d.get('studio')).map((d) => ({ id: d.id, name: d.get('name') }));
+  else brands = (await Promise.all(Object.keys(me.projects).filter(isApprover).map((id) => getDoc(doc(db, 'projects', id)).catch(() => null)))).filter((d) => d?.exists() && d.get('studio')).map((d) => ({ id: d.id, name: d.get('name') }));
+  if (brands.length === 1) {
+    location.replace(`#/p/${brands[0].id}/ms?tab=approvals`);
+    return;
+  }
+  view.innerHTML = `<h1>Approvals</h1><div id="pushBox"></div><div id="ap"><p class="muted">Loading…</p></div>`;
+  notifyPanel($('#pushBox'));
+  if (!brands.length) {
+    $('#ap').innerHTML = '<div class="empty">You don\'t approve for any project yet.</div>';
+    return;
+  }
+  const counts = await waitingCounts(brands);
+  push.badge(counts.reduce((a, c) => a + c.n, 0));
+  $('#ap').innerHTML = `<div class="list">${counts.map((c) => `<a class="ms-row" href="#/p/${c.id}/ms?tab=approvals"><span></span><span class="t">${esc(c.name)}</span><span class="chip ${c.n ? 'accent' : ''}">${c.n} waiting</span><span></span></a>`).join('')}</div>`;
 }
 
 async function viewProject(pid) {

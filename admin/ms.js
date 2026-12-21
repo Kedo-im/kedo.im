@@ -69,11 +69,17 @@ export function initStudio(h) {
 
   async function tabApprovals(el, { pid, me, dash }) {
     const list = dash.approvals;
+    const pushBox = me.canApprove && h.notifyPanel ? '<div id="pushBox"></div>' : '';
+    const afterDraw = () => {
+      if (pushBox) h.notifyPanel($('#pushBox'));
+      if (me.canApprove) h.badge?.(list.length);
+    };
     if (!list.length) {
-      el.innerHTML = `<div class="empty">Nothing waiting for review.</div>${upcomingBlock(pid, dash)}`;
+      el.innerHTML = `${pushBox}<div class="empty">Nothing waiting for review.</div>${upcomingBlock(pid, dash)}`;
+      afterDraw();
       return;
     }
-    el.innerHTML = `${me.canApprove ? '' : '<div class="banner info">You can review and comment; approving needs the Approver role.</div>'}
+    el.innerHTML = `${pushBox}${me.canApprove ? '' : '<div class="banner info">You can review and comment; approving needs the Approver role.</div>'}
       <div class="ms-batch" id="batch" hidden><span id="bn">0 selected</span><button class="btn primary" id="bApprove">Approve selected</button></div>
       <div class="ms-approvals">${list.map((x) => approvalCard(pid, x, me)).join('')}</div>`;
     const sel = () => $$('[data-pick]:checked').map((c) => c.dataset.pick);
@@ -89,6 +95,7 @@ export function initStudio(h) {
       viewMS(pid, new URLSearchParams('tab=approvals'));
     });
     bindReviewButtons(el, pid, () => viewMS(pid, new URLSearchParams('tab=approvals')));
+    afterDraw();
   }
 
   function approvalCard(pid, x, me) {

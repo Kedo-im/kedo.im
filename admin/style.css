@@ -195,3 +195,8 @@ details.section > summary { cursor: pointer; }
   .ms-row > :last-child { display: none; }
 }
 .ms-row .t.wrap { white-space: normal; }
+.ms-push { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-bottom: 14px; }
+.ms-push span { flex: 1 1 240px; }
+.ms-waiting { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 16px; text-decoration: none; color: inherit; margin-bottom: 18px; }
+.ms-waiting span:nth-child(2) { flex: 1; color: var(--muted, #9aa); }
+@media (display-mode: standalone) { .top { padding-top: max(12px, env(safe-area-inset-top)); } }
