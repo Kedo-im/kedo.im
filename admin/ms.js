@@ -458,7 +458,7 @@ export function initStudio(h) {
             ${x.compliance?.length ? `<h4 class="small" style="margin:12px 0 6px">Brand checks (last submission)</h4><div class="chips">${x.compliance.map(sevChip).join('')}</div>` : ''}
           </div>
           <div class="section" id="actions"><h3>Actions</h3>${actionsHtml(x, me, can, working, lastApproval, pid)}</div>
-          ${editable && (can('update_assignment')) ? editForms(x, me) : ''}
+          ${editable && (can('update_assignment')) ? editForms(x, me, r.assets) : ''}
           <div class="section"><h3>Comments</h3>${r.comments.map((c) => `<p class="small"><b>${esc(c.byName || who(c.by))}</b> <span class="muted">${fmt(c.at)}</span><br>${esc(c.body)}</p>`).join('') || '<p class="muted small">None yet.</p>'}
             ${can('add_comment') ? '<div class="row"><input type="text" id="cm" placeholder="Comment; @muse or @executive to notify" style="flex:1"><button class="btn" id="cmSend">Send</button></div>' : ''}</div>
         </div>
@@ -500,7 +500,7 @@ export function initStudio(h) {
       <div class="ms-revise" id="qBox" hidden><textarea placeholder="Your question (the item is marked Blocked until someone answers)"></textarea><button class="btn sm" id="qSend">Ask</button></div>`;
   }
 
-  function editForms(x, me) {
+  function editForms(x, me, assets = []) {
     const sc = me.scopes;
     const has = (s) => sc.includes('*') || sc.includes(s);
     const out = [];
@@ -514,13 +514,24 @@ export function initStudio(h) {
         <button class="btn">Save brief</button></form></details>`);
     }
     if (has('content:update:creative') || has('content:update:creative:own')) {
+      // Artwork: replace a file with a new version (earlier versions stay in the library) or take it off the post.
+      out.push(`<div class="section" id="artwork"><h3>Artwork on this post</h3>
+        ${assets.length ? assets.map((a) => `<div class="ms-art" data-art="${esc(a.assetId)}">
+          <div class="ms-art-media">${media(a)}</div>
+          <div class="ms-art-body"><div class="mono small">${esc(a.assetId)} · v${esc(a.version)}${a.missing ? ' (missing)' : ''}</div>
+            <label class="f" style="margin:8px 0"><span>Replace with a new version</span><input type="file" accept="image/*,video/*" data-replace="${esc(a.assetId)}"></label>
+            <label class="f" style="margin:0 0 8px"><span>How the new version was made (optional)</span><input type="text" data-rprompt="${esc(a.assetId)}" placeholder="Prompt or notes, kept with the file"></label>
+            <div class="row"><button type="button" class="btn sm primary" data-doreplace="${esc(a.assetId)}">Upload new version</button>
+              <button type="button" class="btn sm ghost danger" data-detach="${esc(a.assetId)}">Remove from this post</button></div>
+          </div></div>`).join('') : '<p class="muted small">No files on this post yet. Add one below.</p>'}
+        <p class="small muted" style="margin:10px 0 0">A new version replaces the old one on this post; every earlier version stays in the library. Any change here sends approved work back for review.</p></div>`);
       out.push(`<details class="section"><summary><b>Edit creative</b> <span class="small muted">(after approval this makes a new version for review)</span></summary><form id="ecreative" style="margin-top:12px">
         <label class="f"><span>Headline</span><input type="text" name="headline" value="${esc(x.headline || '')}"></label>
         <label class="f"><span>Caption</span><textarea name="caption" class="caption">${esc(x.caption || '')}</textarea></label>
         <div class="ms-form-grid"><label class="f"><span>CTA</span><input type="text" name="cta" value="${esc(x.cta || '')}"></label><label class="f"><span>Alt text</span><input type="text" name="altText" value="${esc(x.altText || '')}"></label></div>
-        <div class="f"><span class="small muted">Platforms</span><div class="row">${PKEYS.map((k) => `<label class="check"><input type="checkbox" name="plat" value="${k}" ${(x.platforms || []).includes(k) ? 'checked' : ''}>${PLATFORMS[k].label}</label>`).join('')}</div></div>
+        ${has('content:update:schedule') ? `<div class="f"><span class="small muted">Platforms</span><div class="row">${PKEYS.map((k) => `<label class="check"><input type="checkbox" name="plat" value="${k}" ${(x.platforms || []).includes(k) ? 'checked' : ''}>${PLATFORMS[k].label}</label>`).join('')}</div></div>` : `<p class="small muted">Platforms: ${esc((x.platforms || []).map((k) => PLATFORMS[k]?.label || k).join(', ') || 'not set')} (set by the campaign director).</p>`}
         <label class="f"><span>First reply (optional)</span><input type="text" name="firstReply" value="${esc(x.firstReply || '')}"></label>
-        <div class="f"><span class="small muted">Add a file (image or video)</span><input type="file" id="upl" accept="image/*,video/*"></div>
+        <div class="f"><span class="small muted">Add another file (keeps the ones above; to swap artwork use "Upload new version")</span><input type="file" id="upl" accept="image/*,video/*"></div>
         <label class="f"><span>How the file was made (prompt or notes, kept with the file)</span><textarea name="prompt" style="min-height:60px"></textarea></label>
         <button class="btn">Save creative</button></form></details>`);
     }
@@ -587,6 +598,29 @@ export function initStudio(h) {
         reload();
       });
     });
+    $$('[data-doreplace]').forEach((b) => (b.onclick = () => busy(b, async () => {
+      const id = b.dataset.doreplace;
+      const file = $(`[data-replace="${id}"]`).files[0];
+      if (!file) throw new Error('Choose the new file first.');
+      const note = $(`[data-rprompt="${id}"]`).value.trim();
+      toast('Uploading…');
+      const up = await uploadToItem(pid, file, x.id, { assetId: id, ...(note ? { prompt: note } : {}) });
+      toast(up.unchanged ? 'That is the same file as the current version; nothing changed.' : `${id} is now v${up.version} on this post. Earlier versions stay in the library.`);
+      reload();
+    })));
+    $$('[data-detach]').forEach((b) => (b.onclick = () => {
+      if (b.dataset.confirm !== '1') {
+        b.dataset.confirm = '1';
+        b.textContent = 'Tap again to remove';
+        return;
+      }
+      busy(b, async () => {
+        const assets = (x.assets || []).filter((a) => a.assetId !== b.dataset.detach);
+        await T(pid, 'update_assignment', { contentId: x.id, rev: x.rev, fields: { assets } });
+        toast('Removed from this post. The file stays in the library.');
+        reload();
+      });
+    }));
     $('#ecreative')?.addEventListener('submit', (e) => {
       e.preventDefault();
       const f = e.target;
@@ -599,7 +633,16 @@ export function initStudio(h) {
           const up = await uploadToItem(pid, file, x.id, v('prompt') ? { prompt: v('prompt') } : {});
           rev = up.rev ?? rev;
         }
-        const fields = { headline: v('headline') || null, caption: v('caption'), cta: v('cta') || null, altText: v('altText') || null, firstReply: v('firstReply') || null, platforms: $$('[name=plat]:checked', f).map((c) => c.value) };
+        // Send only what changed (and platforms only where this role sees them).
+        const want = { headline: v('headline') || null, caption: v('caption') || null, cta: v('cta') || null, altText: v('altText') || null, firstReply: v('firstReply') || null };
+        if ($('[name=plat]', f)) want.platforms = $$('[name=plat]:checked', f).map((c) => c.value);
+        const norm = (k, val) => JSON.stringify(k === 'platforms' ? [...(val || [])].sort() : val ?? null);
+        const fields = Object.fromEntries(Object.entries(want).filter(([k, val]) => norm(k, val) !== norm(k, x[k])));
+        if (!Object.keys(fields).length) {
+          toast(file ? 'File added.' : 'Nothing changed.');
+          reload();
+          return;
+        }
         const r = await T(pid, 'update_assignment', { contentId: x.id, rev, fields });
         toast(r.approval === 'stale' ? (r.resubmitted ? 'Changed after approval: sent back for review.' : `Saved, but not resubmitted: ${r.resubmitError}`) : 'Saved.', r.approval === 'stale' && !r.resubmitted);
         reload();

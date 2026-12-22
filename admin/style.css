@@ -18,7 +18,7 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.5 var(--sans); overflow-wrap: break-word; -webkit-text-size-adjust: 100%; -webkit-tap-highlight-color: transparent; }
-img, video, iframe, canvas, svg { max-width: 100%; }
+img, video, iframe, canvas, svg, input[type=file] { max-width: 100%; }
 .spread > *, .row > * { min-width: 0; }
 a { color: var(--accent2); }
 .muted { color: var(--muted); }
@@ -274,3 +274,7 @@ details.section > summary { cursor: pointer; }
   body.wide-ms main > .spread:first-child .lede { display: none; }
   body.wide-ms main > .spread:first-child .btn { min-height: 34px; padding: 5px 12px; font-size: 13px; }
 }
+.ms-art { display: grid; grid-template-columns: 160px minmax(0, 1fr); gap: 14px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.ms-art:last-of-type { border-bottom: 0; }
+.ms-art-media img, .ms-art-media video { width: 100%; border-radius: 8px; display: block; background: var(--bg); }
+@media (max-width: 760px) { .ms-art { grid-template-columns: 96px minmax(0, 1fr); gap: 10px; } }
