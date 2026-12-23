@@ -1517,6 +1517,51 @@ async function viewReports(pid, q) {
 // Its update screen, Chats posting rule and Home's Follow list, kept in the
 // app's own project; changed through the `alkeApp` function (alke_app.js).
 const SOCIAL_PLATFORMS = ['x', 'youtube', 'instagram', 'threads', 'tiktok', 'telegram', 'facebook', 'discord', 'linkedin', 'whatsapp', 'reddit', 'github', 'medium', 'web'];
+// One field per account: the username (the name, @handle and link follow from it), or a link
+// where there's no username (Discord / WhatsApp invites, a website). Saved as the app reads it:
+// { platform, name, handle, url } (app_config/socials, social_links_service.dart).
+const SOCIAL = {
+  x: { label: 'X', url: 'https://x.com/{u}', at: '@' },
+  youtube: { label: 'YouTube', url: 'https://www.youtube.com/@{u}', at: '@' },
+  instagram: { label: 'Instagram', url: 'https://www.instagram.com/{u}', at: '@' },
+  threads: { label: 'Threads', url: 'https://www.threads.net/@{u}', at: '@' },
+  tiktok: { label: 'TikTok', url: 'https://www.tiktok.com/@{u}', at: '@' },
+  telegram: { label: 'Telegram', url: 'https://t.me/{u}', at: '@' },
+  facebook: { label: 'Facebook', url: 'https://www.facebook.com/{u}', at: '' },
+  linkedin: { label: 'LinkedIn', url: 'https://www.linkedin.com/company/{u}', at: '' },
+  reddit: { label: 'Reddit', url: 'https://www.reddit.com/r/{u}', at: 'r/' },
+  github: { label: 'GitHub', url: 'https://github.com/{u}', at: '' },
+  medium: { label: 'Medium', url: 'https://medium.com/@{u}', at: '@' },
+  discord: { label: 'Discord', link: true },
+  whatsapp: { label: 'WhatsApp', link: true },
+  web: { label: 'Website', link: true },
+};
+// What the app shows when the saved list is off or empty (SocialLinksService.builtIn).
+const SOCIAL_BUILT_IN = [
+  { platform: 'x', handle: '@alke_network' }, { platform: 'youtube', handle: '@alkenetwork' },
+  { platform: 'instagram', handle: '@alkenetwork' }, { platform: 'threads', handle: '@alkenetwork' },
+  { platform: 'tiktok', handle: '@alke4287' },
+];
+// The one field's value for a saved account: its username, or its link.
+function socialField(it) {
+  const P = SOCIAL[it.platform] || SOCIAL.web;
+  if (P.link) return it.url || '';
+  const h = String(it.handle || '').replace(/^@|^r\//, '');
+  return h || String(it.url || '').replace(/\/+$/, '').split('/').pop().replace(/^@/, '');
+}
+// The account to save from a platform and what was typed: a username, an @handle or a whole link.
+function socialItem(platform, raw) {
+  const P = SOCIAL[platform] || SOCIAL.web, v = String(raw || '').trim();
+  if (!v) return null;
+  if (P.link || /^https?:\/\//i.test(v)) {
+    const url = v.replace(/^http:\/\//i, 'https://');
+    const u = P.link ? '' : url.replace(/[?#].*$/, '').replace(/\/+$/, '').split('/').pop().replace(/^@/, '');
+    const host = (() => { try { return new URL(url).host.replace(/^www\./, ''); } catch { return ''; } })();
+    return { platform, name: P.label, handle: P.link ? host : P.at + u, url };
+  }
+  const u = v.replace(/^@|^r\//, '').replace(/\s+/g, '');
+  return { platform, name: P.label, handle: P.at + u, url: P.url.replace('{u}', u) };
+}
 async function viewAlkeApp(pid = 'alke-network') {
   const p = await project(pid);
   crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Manage ALKÉ app']]);
@@ -1525,13 +1570,26 @@ async function viewAlkeApp(pid = 'alke-network') {
   try { data = await call('alkeApp', { action: 'get' }); } catch (er) { view.innerHTML = `<p class="bad">${esc(errMsg(er))}</p>`; return; }
   const v = data.settings.version || {}, st = data.settings.standing || {}, so = data.settings.socials || {};
   const num = (x) => (Number.isInteger(x) ? x : '');
-  const socials = Array.isArray(so.items) && so.items.length ? so.items : [];
-  const row = (it = {}) => `<div class="row soc" style="margin:6px 0">
-      <select data-k="platform">${SOCIAL_PLATFORMS.map((p) => `<option ${p === (it.platform || 'web') ? 'selected' : ''}>${p}</option>`).join('')}</select>
-      <input type="text" data-k="name" placeholder="Name (X)" value="${esc(it.name)}" style="max-width:140px">
-      <input type="text" data-k="handle" placeholder="@handle" value="${esc(it.handle)}" style="max-width:160px">
-      <input type="url" data-k="url" placeholder="https://…" value="${esc(it.url)}" style="flex:1;min-width:200px">
-      <button type="button" class="btn sm ghost danger" data-rm>Remove</button></div>`;
+  const saved = so.active === true && Array.isArray(so.items) && so.items.length ? so.items : null;
+  const socials = saved || SOCIAL_BUILT_IN;
+  // what's known for each platform (the list in use, then the built-in one): picking one fills its account
+  const known = {};
+  for (const it of [...SOCIAL_BUILT_IN, ...(Array.isArray(so.items) ? so.items : []), ...socials]) known[it.platform] = it;
+  const hint = (p) => (SOCIAL[p] || SOCIAL.web).link ? 'https://… (the invite or page link)' : 'username, e.g. alkenetwork';
+  const row = (it = {}) => {
+    const p = SOCIAL[it.platform] ? it.platform : 'x';
+    return `<div class="soc" style="margin:8px 0">
+      <div class="row" style="gap:8px">
+        <select data-k="platform" style="max-width:150px">${SOCIAL_PLATFORMS.map((k) => `<option value="${k}" ${k === p ? 'selected' : ''}>${SOCIAL[k].label}</option>`).join('')}</select>
+        <input type="text" data-k="v" placeholder="${esc(hint(p))}" value="${esc(socialField({ ...it, platform: p }))}" style="flex:1;min-width:180px" autocomplete="off" spellcheck="false">
+        <button type="button" class="btn sm ghost danger" data-rm>Remove</button>
+      </div>
+      <div class="small muted" data-prev style="margin:4px 2px 0"></div></div>`;
+  };
+  const preview = (r) => {
+    const it = socialItem(r.querySelector('[data-k=platform]').value, r.querySelector('[data-k=v]').value);
+    r.querySelector('[data-prev]').innerHTML = it ? `Shows as <b>${esc(it.name)}</b> · ${esc(it.handle)} → <a href="${esc(it.url)}" target="_blank" rel="noopener">${esc(it.url)}</a>` : 'Empty rows are left out.';
+  };
   const label = { version: 'App updates', standing: 'Chats posting rule', socials: 'Follow list' };
   view.innerHTML = `
     <h1>Manage ALKÉ app</h1>
@@ -1563,9 +1621,9 @@ async function viewAlkeApp(pid = 'alke-network') {
 
     <form class="card" id="fo" style="margin-bottom:20px">
       <h3>Follow ALKÉ Network (Home)</h3>
-      <p class="small muted">The social accounts under the roadmap on Home, in this order. Off or empty: the app shows its built-in list.</p>
-      <label class="check"><input type="checkbox" name="active" ${so.active === true ? 'checked' : ''}> Use this list</label>
-      <div id="socs">${(socials.length ? socials : [{}]).map(row).join('')}</div>
+      <p class="small muted">The social accounts under the roadmap on Home, in this order. For each, pick the platform and type the username; the name and link are filled in for you (check the link under it). Discord, WhatsApp and Website take a link.</p>
+      ${saved ? '' : '<div class="banner info small">This is the list the app shows now (built in). Change it and save to use your own.</div>'}
+      <div id="socs">${socials.map(row).join('')}</div>
       <div class="row" style="justify-content:space-between"><button type="button" class="btn sm ghost" id="addsoc">Add an account</button><button class="btn primary">Save follow list</button></div>
     </form>
 
@@ -1589,13 +1647,30 @@ async function viewAlkeApp(pid = 'alke-network') {
     e.preventDefault();
     save('standing', { active: e.target.active.checked, minAlke: Number(e.target.minAlke.value || 0) }, e.target.querySelector('button.primary'));
   });
-  $('#addsoc').addEventListener('click', () => $('#socs').insertAdjacentHTML('beforeend', row()));
+  const rows = () => [...document.querySelectorAll('#socs .soc')];
+  rows().forEach(preview);
+  $('#addsoc').addEventListener('click', () => {
+    if (rows().length >= 12) { toast('Up to 12 accounts.', true); return; }
+    const used = new Set(rows().map((r) => r.querySelector('[data-k=platform]').value));
+    const p = SOCIAL_PLATFORMS.find((k) => !used.has(k)) || 'web';
+    $('#socs').insertAdjacentHTML('beforeend', row({ platform: p, ...(known[p] || {}) }));
+    preview(rows().at(-1)); rows().at(-1).querySelector('[data-k=v]').focus();
+  });
   $('#socs').addEventListener('click', (e) => { if (e.target.matches('[data-rm]')) e.target.closest('.soc').remove(); });
+  $('#socs').addEventListener('input', (e) => { const r = e.target.closest('.soc'); if (r && e.target.dataset.k === 'v') preview(r); });
+  $('#socs').addEventListener('change', (e) => {
+    if (e.target.dataset.k !== 'platform') return;
+    const r = e.target.closest('.soc'), p = e.target.value, inp = r.querySelector('[data-k=v]');
+    inp.placeholder = hint(p);
+    inp.value = known[p] ? socialField(known[p]) : (SOCIAL[p].link ? '' : inp.value.replace(/^https?:.*$/i, ''));
+    preview(r);
+  });
   $('#fo').addEventListener('submit', (e) => {
     e.preventDefault();
-    const items = [...document.querySelectorAll('#socs .soc')].map((r) => Object.fromEntries([...r.querySelectorAll('[data-k]')].map((x) => [x.dataset.k, x.value.trim()])))
-      .filter((it) => it.name || it.url);
-    save('socials', { active: e.target.active.checked && items.length > 0, items }, e.target.querySelector('button.primary'));
+    const items = rows().map((r) => socialItem(r.querySelector('[data-k=platform]').value, r.querySelector('[data-k=v]').value)).filter(Boolean);
+    const bad = items.find((it) => !/^https:\/\/[^\s/]+\.[^\s]+$/.test(it.url));
+    if (bad) { toast(`${bad.name}: that link doesn't look right (it must start with https://).`, true); return; }
+    save('socials', { active: items.length > 0, items }, e.target.querySelector('button.primary'));
   });
 }
 
