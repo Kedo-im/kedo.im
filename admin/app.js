@@ -278,7 +278,7 @@ function openSheet() {
         ${me.seat ? '' : '<a href="#/">Projects</a>'}
         ${!me.seat && anyApprover() ? '<a href="#/approvals">Approvals</a>' : ''}
         ${studioBrands.map((b) => `<a href="#/p/${esc(b.id)}/ms">${esc(b.name)}: Marketing Studio</a>`).join('')}
-        ${isAdmin() ? '<a href="#/team">Team</a><a href="#/settings">Settings</a>' : ''}
+        ${isAdmin() ? '<a href="#/alke-app">ALKÉ app</a><a href="#/team">Team</a><a href="#/settings">Settings</a>' : ''}
         <button type="button" class="danger" data-signout>Sign out</button>
       </div>
       <button type="button" class="btn ghost" data-close style="width:100%;justify-content:center">Close</button>
@@ -391,6 +391,7 @@ const routes = [
   [/^\/p\/(alke-network)\/network$/, viewNetwork],
   [/^\/p\/(alke-network)\/reports$/, viewReports],
   [/^\/team$/, viewTeam],
+  [/^\/alke-app$/, viewAlkeApp],
   [/^\/approvals$/, viewApprovals],
 ];
 // Who is signed in: admins (admins/{uid}) see everything; team members
@@ -408,7 +409,7 @@ function allowed(path) {
     const s = path.match(/^\/p\/([\w-]+)\/ms(?:\/c\/[\w-]+)?$/);
     return !!s && me.seat.brands.some((x) => x.id === s[1]);
   }
-  if (/^\/(settings|team)$/.test(path)) return isAdmin();
+  if (/^\/(settings|team|alke-app)$/.test(path)) return isAdmin();
   if (path === '/approvals') return true;
   const m = path.match(/^\/p\/([\w-]+)(?:\/([\w-]+))?/);
   if (!m) return true;
@@ -481,7 +482,7 @@ onAuthStateChanged(auth, async (user) => {
       toast('This account has no access yet. Ask an admin to add you to the team.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/alke-app">ALKÉ app</a><a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = signOutNow;
     await loadStudioBrands().catch(() => {});
     refreshWaiting().catch(() => {});
@@ -1508,6 +1509,91 @@ async function viewReports(pid, q) {
 }
 
 // ---------------------------------------------------------------- team (admins)
+
+// ---------------------------------------------------------------- the ALKÉ Network app (admins)
+// Its update screen, Chats posting rule and Home's Follow list, kept in the
+// app's own project; changed through the `alkeApp` function (alke_app.js).
+const SOCIAL_PLATFORMS = ['x', 'youtube', 'instagram', 'threads', 'tiktok', 'telegram', 'facebook', 'discord', 'linkedin', 'whatsapp', 'reddit', 'github', 'medium', 'web'];
+async function viewAlkeApp() {
+  crumbs([['Projects', '#/'], ['ALKÉ Network app']]);
+  view.innerHTML = '<p class="muted">Loading…</p>';
+  let data;
+  try { data = await call('alkeApp', { action: 'get' }); } catch (er) { view.innerHTML = `<p class="bad">${esc(errMsg(er))}</p>`; return; }
+  const v = data.settings.version || {}, st = data.settings.standing || {}, so = data.settings.socials || {};
+  const num = (x) => (Number.isInteger(x) ? x : '');
+  const socials = Array.isArray(so.items) && so.items.length ? so.items : [];
+  const row = (it = {}) => `<div class="row soc" style="margin:6px 0">
+      <select data-k="platform">${SOCIAL_PLATFORMS.map((p) => `<option ${p === (it.platform || 'web') ? 'selected' : ''}>${p}</option>`).join('')}</select>
+      <input type="text" data-k="name" placeholder="Name (X)" value="${esc(it.name)}" style="max-width:140px">
+      <input type="text" data-k="handle" placeholder="@handle" value="${esc(it.handle)}" style="max-width:160px">
+      <input type="url" data-k="url" placeholder="https://…" value="${esc(it.url)}" style="flex:1;min-width:200px">
+      <button type="button" class="btn sm ghost danger" data-rm>Remove</button></div>`;
+  const label = { version: 'App updates', standing: 'Chats posting rule', socials: 'Follow list' };
+  view.innerHTML = `
+    <h1>ALKÉ Network app</h1>
+    <p class="lede">Settings the app reads live: no new build needed. Every change is saved with your name.</p>
+
+    <form class="card" id="fv" style="margin-bottom:20px">
+      <h3>App updates</h3>
+      <p class="small muted">Set a platform's build only after you've checked a phone can download it from that store (not in review or TestFlight). The build is the number after + in the version (1.0.13+<b>128</b>).</p>
+      <div class="row">
+        <label class="f"><span>Android: newest public build</span><input type="number" min="1" name="android" value="${num(v.android)}"></label>
+        <label class="f"><span>iPhone: newest public build</span><input type="number" min="1" name="ios" value="${num(v.ios)}"></label>
+      </div>
+      <label class="check"><input type="checkbox" name="active" ${v.active === true ? 'checked' : ''}> <b>Update screen</b>: phones below these builds must update before using the app</label>
+      <label class="check"><input type="checkbox" name="card" ${Number.isInteger(v.androidLatest) || Number.isInteger(v.iosLatest) ? 'checked' : ''}> <b>Home card</b>: "A new version is ready" (Update / Not now) for phones below these builds</label>
+      <label class="f"><span>Update screen message</span><input type="text" name="message" maxlength="300" value="${esc(v.message)}"></label>
+      <label class="f"><span>What's new (on the Home card, optional)</span><input type="text" name="notes" maxlength="300" value="${esc(v.notes)}"></label>
+      <div class="row" style="justify-content:flex-end"><button class="btn primary">Save app updates</button></div>
+    </form>
+
+    <form class="card" id="fs" style="margin-bottom:20px">
+      <h3>Chats posting rule</h3>
+      <p class="small muted">ALKE needed in a person's Main Account to create a group or community, start a direct message, or post in group chats. Replies to a DM someone else started, support chats, chat admins and the team are never held back.</p>
+      <div class="row">
+        <label class="check"><input type="checkbox" name="active" ${st.active !== false ? 'checked' : ''}> Rule on</label>
+        <label class="f"><span>ALKE needed</span><input type="number" min="0" step="any" name="minAlke" value="${typeof st.minAlke === 'number' ? st.minAlke : 5}" style="max-width:140px"></label>
+      </div>
+      <div class="row" style="justify-content:flex-end"><button class="btn primary">Save posting rule</button></div>
+    </form>
+
+    <form class="card" id="fo" style="margin-bottom:20px">
+      <h3>Follow ALKÉ Network (Home)</h3>
+      <p class="small muted">The social accounts under the roadmap on Home, in this order. Off or empty: the app shows its built-in list.</p>
+      <label class="check"><input type="checkbox" name="active" ${so.active === true ? 'checked' : ''}> Use this list</label>
+      <div id="socs">${(socials.length ? socials : [{}]).map(row).join('')}</div>
+      <div class="row" style="justify-content:space-between"><button type="button" class="btn sm ghost" id="addsoc">Add an account</button><button class="btn primary">Save follow list</button></div>
+    </form>
+
+    <h2>Recent changes</h2>
+    <div class="list">${(data.history || []).map((h) => `<div class="card small"><b>${esc(label[h.setting] || h.setting)}</b> · ${esc(h.by || '?')} · ${h.at ? esc(fmt(h.at)) : ''}<div class="muted">${esc(Object.entries(h.changes).map(([k, x]) => `${k}: ${x === null ? 'removed' : Array.isArray(x) ? `${x.length} accounts` : x}`).join(' · '))}</div></div>`).join('') || '<p class="muted">No changes yet.</p>'}</div>`;
+
+  const save = async (setting, changes, btn) => {
+    btn.disabled = true;
+    try { await call('alkeApp', { action: 'set', setting, changes }); toast('Saved. Phones pick it up the next time the app reads it.'); viewAlkeApp(); }
+    catch (er) { toast(errMsg(er), true); btn.disabled = false; }
+  };
+  $('#fv').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = e.target, a = f.android.value ? Number(f.android.value) : null, i = f.ios.value ? Number(f.ios.value) : null;
+    const card = f.card.checked;
+    if (f.active.checked && a == null && i == null) { toast('Set at least one build number before turning on the update screen.', true); return; }
+    save('version', { android: a, ios: i, active: f.active.checked, androidLatest: card ? a : null, iosLatest: card ? i : null,
+      message: f.message.value, notes: f.notes.value }, f.querySelector('button.primary'));
+  });
+  $('#fs').addEventListener('submit', (e) => {
+    e.preventDefault();
+    save('standing', { active: e.target.active.checked, minAlke: Number(e.target.minAlke.value || 0) }, e.target.querySelector('button.primary'));
+  });
+  $('#addsoc').addEventListener('click', () => $('#socs').insertAdjacentHTML('beforeend', row()));
+  $('#socs').addEventListener('click', (e) => { if (e.target.matches('[data-rm]')) e.target.closest('.soc').remove(); });
+  $('#fo').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const items = [...document.querySelectorAll('#socs .soc')].map((r) => Object.fromEntries([...r.querySelectorAll('[data-k]')].map((x) => [x.dataset.k, x.value.trim()])))
+      .filter((it) => it.name || it.url);
+    save('socials', { active: e.target.active.checked && items.length > 0, items }, e.target.querySelector('button.primary'));
+  });
+}
 
 async function viewTeam() {
   crumbs([['Projects', '#/'], ['Team']]);
