@@ -278,7 +278,7 @@ function openSheet() {
         ${me.seat ? '' : '<a href="#/">Projects</a>'}
         ${!me.seat && anyApprover() ? '<a href="#/approvals">Approvals</a>' : ''}
         ${studioBrands.map((b) => `<a href="#/p/${esc(b.id)}/ms">${esc(b.name)}: Marketing Studio</a>`).join('')}
-        ${isAdmin() ? '<a href="#/alke-app">ALKÉ app</a><a href="#/team">Team</a><a href="#/settings">Settings</a>' : ''}
+        ${isAdmin() ? '<a href="#/team">Team</a><a href="#/settings">Settings</a>' : ''}
         <button type="button" class="danger" data-signout>Sign out</button>
       </div>
       <button type="button" class="btn ghost" data-close style="width:100%;justify-content:center">Close</button>
@@ -391,7 +391,8 @@ const routes = [
   [/^\/p\/(alke-network)\/network$/, viewNetwork],
   [/^\/p\/(alke-network)\/reports$/, viewReports],
   [/^\/team$/, viewTeam],
-  [/^\/alke-app$/, viewAlkeApp],
+  [/^\/p\/(alke-network)\/app$/, viewAlkeApp],
+  [/^\/alke-app$/, () => { location.hash = '#/p/alke-network/app'; }],
   [/^\/approvals$/, viewApprovals],
 ];
 // Who is signed in: admins (admins/{uid}) see everything; team members
@@ -410,6 +411,7 @@ function allowed(path) {
     return !!s && me.seat.brands.some((x) => x.id === s[1]);
   }
   if (/^\/(settings|team|alke-app)$/.test(path)) return isAdmin();
+  if (path === '/p/alke-network/app') return isAdmin();
   if (path === '/approvals') return true;
   const m = path.match(/^\/p\/([\w-]+)(?:\/([\w-]+))?/);
   if (!m) return true;
@@ -482,7 +484,7 @@ onAuthStateChanged(auth, async (user) => {
       toast('This account has no access yet. Ask an admin to add you to the team.', true);
       return;
     }
-    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/alke-app">ALKÉ app</a><a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
+    $('#who').innerHTML = `<span>${esc(me.name || user.email)}</span>${me.seat ? '<span class="chip accent" title="An AI agent working in the browser. Approving is not possible here.">Agent</span>' : ''}${isAdmin() ? '<a class="btn sm ghost" href="#/team">Team</a><a class="btn sm ghost" href="#/settings">Settings</a>' : ''}<button class="btn sm ghost" id="out">Sign out</button>`;
     $('#out').onclick = signOutNow;
     await loadStudioBrands().catch(() => {});
     refreshWaiting().catch(() => {});
@@ -626,6 +628,7 @@ async function viewProject(pid) {
       <a class="card" href="#/p/${pid}/posts"><div class="eyebrow">Queue</div><h3>Scheduled &amp; published posts</h3><p><span class="stat" id="nSched">·</span> scheduled</p></a>
       <a class="card" href="#/p/${pid}/accounts"><div class="eyebrow">Platforms</div><h3>Connected accounts</h3><p><span class="stat" id="nAcc">·</span> of ${PKEYS.length} connected</p></a>` : ''}
       ${pid === REPORT_PROJECT && isLead() ? `<a class="card" href="#/p/${pid}/reports"><div class="eyebrow">Team</div><h3>Reports</h3><p>Report what your team did: ${esc(leadTypesText())}. It goes into the Alke Network activity log.</p></a>` : ''}
+      ${pid === REPORT_PROJECT && isAdmin() ? `<a class="card" href="#/p/${pid}/app"><div class="eyebrow">Admins</div><h3>Manage ALKÉ app</h3><p>App updates for Android and iPhone, the Chats posting rule, and the Follow list on Home.</p></a>` : ''}
       ${pid === REPORT_PROJECT ? `<a class="card" href="#/p/${pid}/network"><div class="eyebrow">${canMedia(pid) ? 'Material for posts' : 'Across the network'}</div><h3>Network activity</h3><p>What happened across the Alke Network: launches, releases, decisions, team reports.</p></a>` : ''}
       ${canMedia(pid) ? `<a class="card" href="#/p/${pid}/log"><div class="eyebrow">Feedback</div><h3>Activity log</h3><p>What was posted, where, and anything that failed.</p></a>` : ''}
     </div>`;
@@ -1514,8 +1517,9 @@ async function viewReports(pid, q) {
 // Its update screen, Chats posting rule and Home's Follow list, kept in the
 // app's own project; changed through the `alkeApp` function (alke_app.js).
 const SOCIAL_PLATFORMS = ['x', 'youtube', 'instagram', 'threads', 'tiktok', 'telegram', 'facebook', 'discord', 'linkedin', 'whatsapp', 'reddit', 'github', 'medium', 'web'];
-async function viewAlkeApp() {
-  crumbs([['Projects', '#/'], ['ALKÉ Network app']]);
+async function viewAlkeApp(pid = 'alke-network') {
+  const p = await project(pid);
+  crumbs([['Projects', '#/'], [p.name, `#/p/${pid}`], ['Manage ALKÉ app']]);
   view.innerHTML = '<p class="muted">Loading…</p>';
   let data;
   try { data = await call('alkeApp', { action: 'get' }); } catch (er) { view.innerHTML = `<p class="bad">${esc(errMsg(er))}</p>`; return; }
@@ -1530,7 +1534,7 @@ async function viewAlkeApp() {
       <button type="button" class="btn sm ghost danger" data-rm>Remove</button></div>`;
   const label = { version: 'App updates', standing: 'Chats posting rule', socials: 'Follow list' };
   view.innerHTML = `
-    <h1>ALKÉ Network app</h1>
+    <h1>Manage ALKÉ app</h1>
     <p class="lede">Settings the app reads live: no new build needed. Every change is saved with your name.</p>
 
     <form class="card" id="fv" style="margin-bottom:20px">
@@ -1570,7 +1574,7 @@ async function viewAlkeApp() {
 
   const save = async (setting, changes, btn) => {
     btn.disabled = true;
-    try { await call('alkeApp', { action: 'set', setting, changes }); toast('Saved. Phones pick it up the next time the app reads it.'); viewAlkeApp(); }
+    try { await call('alkeApp', { action: 'set', setting, changes }); toast('Saved. Phones pick it up the next time the app reads it.'); viewAlkeApp(pid); }
     catch (er) { toast(errMsg(er), true); btn.disabled = false; }
   };
   $('#fv').addEventListener('submit', (e) => {
